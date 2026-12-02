@@ -13,7 +13,9 @@ from sqlalchemy.pool import StaticPool
 from app.api.v1.endpoints import device_management, patch_management
 from app.core import bootstrap
 from app.core.dependencies import current_tenant_user
+from app.core.access_tiers import require_mfa_for_actions
 from app.database.session import get_db
+from app.core.access_tiers import require_mfa_for_actions
 from app.models.agent import Agent
 from app.models.device import Device
 from app.models.tenant import Tenant
@@ -78,6 +80,12 @@ def _build_client() -> tuple[TestClient, uuid.UUID]:
     app.include_router(patch_management.router, prefix="/patch-management")
     app.dependency_overrides[get_db] = override_get_db
     app.dependency_overrides[current_tenant_user] = lambda: SimpleNamespace(
+        id=uuid.uuid4(), tenant_id=tenant_id
+    )
+    app.dependency_overrides[require_mfa_for_actions] = lambda: SimpleNamespace(id=uuid.uuid4(), tenant_id=tenant_id)
+    # tenant context for authenticated patch operations
+    # current_tenant_user override above is shared by the patch router
+    #
         id=uuid.uuid4(), tenant_id=tenant_id
     )
     return TestClient(app), device_id
