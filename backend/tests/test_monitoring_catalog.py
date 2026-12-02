@@ -10,6 +10,9 @@ from sqlalchemy.pool import StaticPool
 from app.api.v1.endpoints import monitoring
 from app.core.bootstrap import _bootstrap_metadata_for_engine
 from app.database.session import get_db
+from app.core.dependencies import current_tenant_user
+from types import SimpleNamespace
+from uuid import UUID
 
 
 @pytest.mark.parametrize(
@@ -53,6 +56,7 @@ def test_monitoring_catalog_endpoints_return_health_summary(path: str, payload: 
     app = FastAPI()
     app.include_router(monitoring.router, prefix="/monitoring")
     app.dependency_overrides[get_db] = override_get_db
+    app.dependency_overrides[current_tenant_user] = lambda: SimpleNamespace(tenant_id=UUID('00000000-0000-4000-8000-000000000001'))
     client = TestClient(app)
 
     response = client.post(path, json=payload)
@@ -83,6 +87,7 @@ def test_monitoring_dns_reports_warning_for_invalid_target() -> None:
     app = FastAPI()
     app.include_router(monitoring.router, prefix="/monitoring")
     app.dependency_overrides[get_db] = override_get_db
+    app.dependency_overrides[current_tenant_user] = lambda: SimpleNamespace(tenant_id=UUID('00000000-0000-4000-8000-000000000001'))
     client = TestClient(app)
 
     response = client.post("/monitoring/dns", json={"target": "does-not-resolve.invalid", "record_type": "A"})

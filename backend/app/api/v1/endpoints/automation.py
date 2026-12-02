@@ -5,11 +5,17 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, Header, HTTPException, status
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.orm import Session
 
 from app.database.session import get_db
+from app.core.dependencies import current_tenant_user
+from app.core.access_tiers import require_mfa_for_actions
+from app.models.incident import Incident
+from app.services.agent_auth_service import authenticate_agent, bearer_token
+from app.services.device_access_service import DeviceAccessService
+from app.services.agent_dispatcher import AgentDispatcher
 from app.models.action import Action
 from app.models.automation_log import AutomationLog
 from app.models.response_action import ResponseAction
@@ -97,7 +103,10 @@ def _get_db_session(db: Session = Depends(get_db)) -> Session:
 
 @router.post("/run", response_model=AutomationResponse)
 def run_automation(
-    payload: AutomationRunRequest, db: Session = Depends(_get_db_session)
+    payload: AutomationRunRequest,
+    db: Session = Depends(_get_db_session),
+    user=Depends(current_tenant_user),
+    _mfa_user=Depends(require_mfa_for_actions),
 ) -> AutomationResponse:
     try:
         shell = validate_shell(payload.shell)
@@ -105,8 +114,22 @@ def run_automation(
     except ScriptExecutionError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
-    device_id = str(payload.device_id)
-    tenant_id = str(payload.device_id)
+    if user.tenant_id is None:
+        raise HTTPException(status_code=403, detail="Tenant association required")
+    device = DeviceAccessService(db).get_device(
+        device_id=payload.device_id,
+        tenant_id=user.tenant_id,
+    )
+    device_id = str(device.id)
+    tenant_id = str(device.tenant_id)
+    if payload.incident_id is not None:
+        incident = db.query(Incident).filter(
+            Incident.id == str(payload.incident_id),
+            Incident.tenant_id == str(user.tenant_id),
+            Incident.device_id == str(payload.device_id),
+        ).one_or_none()
+        if incident is None:
+            raise HTTPException(status_code=404, detail="Incident not found")
 
     try:
         script = Script(
@@ -158,8 +181,34 @@ def run_automation(
         log = AutomationLog(
             action="automation.run",
             result="queued",
+            incident_id=str(payload.incident_id) if payload.incident_id else None,
         )
         db.add(log)
+        db.flush()
+
+        # Scripts are first-class Device commands. The Agent receives the
+        # work through the same durable queue as remote operations and patches.
+        agent_device, agent = DeviceAccessService(db).get_agent_for_device(
+            device_id=device.id,
+            tenant_id=user.tenant_id,
+        )
+        command = AgentDispatcher(db).queue_command(
+            agent_id=agent.id,
+            tenant_id=user.tenant_id,
+            requested_by=user.id,
+            command_type="script.execute",
+            payload={
+                "device_id": str(agent_device.id),
+                "script_task_id": str(task.id),
+                "script_name": script.name,
+                "script_content": content,
+                "script_shell": shell,
+                "parameters": task_parameters,
+            },
+            priority=70,
+            timeout_seconds=900,
+        )
+        task.parameters = {**task_parameters, "command_id": str(command.id)}
         db.commit()
         db.refresh(script)
         db.refresh(task)
@@ -170,6 +219,9 @@ def run_automation(
             "script_id": str(script.id),
             "task_id": str(task.id),
             "action_id": str(action.id),
+            "command_id": str(command.id),
+            "device_id": str(device.id),
+            "agent_id": str(agent.id),
         }
         if response_action is not None:
             db.refresh(response_action)
@@ -195,9 +247,19 @@ def run_automation(
 
 
 @router.get("/logs", response_model=list[AutomationLogResponse])
-def list_automation_logs(db: Session = Depends(_get_db_session)) -> list[AutomationLogResponse]:
+def list_automation_logs(
+    db: Session = Depends(_get_db_session),
+    user=Depends(current_tenant_user),
+) -> list[AutomationLogResponse]:
+    if user.tenant_id is None:
+        raise HTTPException(status_code=403, detail="Tenant association required")
+    tenant_incident_ids = [
+        str(row[0])
+        for row in db.query(Incident.id).filter(Incident.tenant_id == user.tenant_id).all()
+    ]
     logs = (
         db.query(AutomationLog)
+        .filter(AutomationLog.incident_id.in_(tenant_incident_ids))
         .order_by(AutomationLog.created_at.desc())
         .limit(200)
         .all()
@@ -206,8 +268,15 @@ def list_automation_logs(db: Session = Depends(_get_db_session)) -> list[Automat
 
 
 @router.get("/tasks/{task_id}", response_model=AutomationResponse)
-def get_task_status(task_id: UUID, db: Session = Depends(_get_db_session)) -> AutomationResponse:
-    task = db.get(ScriptTask, str(task_id))
+def get_task_status(
+    task_id: UUID,
+    db: Session = Depends(_get_db_session),
+    user=Depends(current_tenant_user),
+) -> AutomationResponse:
+    task = db.query(ScriptTask).filter(
+        ScriptTask.id == str(task_id),
+        ScriptTask.tenant_id == str(user.tenant_id),
+    ).one_or_none()
     if task is None:
         raise HTTPException(status_code=404, detail="task not found")
 
@@ -234,6 +303,8 @@ def get_task_status(task_id: UUID, db: Session = Depends(_get_db_session)) -> Au
 def update_task_state(
     task_id: UUID,
     payload: TaskStateUpdate,
+    agent_id: UUID,
+    authorization: str | None = Header(default=None),
     db: Session = Depends(_get_db_session),
 ) -> AutomationResponse:
     """
@@ -243,8 +314,18 @@ def update_task_state(
     and mirrors outcome onto linked ResponseAction rows (and RemediationRun
     when that model is deployed).
     """
+    agent, device = authenticate_agent(
+        db,
+        agent_id=agent_id,
+        token=bearer_token(authorization),
+    )
     task = db.get(ScriptTask, str(task_id))
-    if task is None:
+    if (
+        task is None
+        or str(task.device_id) != str(device.id)
+        or str(task.tenant_id) != str(device.tenant_id)
+        or agent.device_id != device.id
+    ):
         raise HTTPException(status_code=404, detail="task not found")
 
     try:

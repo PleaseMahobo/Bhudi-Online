@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import secrets
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
@@ -11,6 +10,7 @@ from app.database.session import get_db
 from app.models.agent import Agent
 from app.schemas.itsm import ServiceTicketCreate, ServiceTicketResponse
 from app.services.itsm_service import ITSMService
+from app.services.agent_auth_service import authenticate_agent
 
 router = APIRouter(prefix="/agent-support", tags=["Agent Support"])
 
@@ -25,13 +25,9 @@ class AgentTicketList(BaseModel):
     tickets: list[ServiceTicketResponse]
 
 def _authenticate_agent(agent_id: UUID, agent_token: str, db: Session) -> Agent:
-    agent = db.get(Agent, agent_id)
-    stored = agent.enrollment_token if agent else None
-    if (agent is None or not agent.enabled or agent.revoked or not stored or not secrets.compare_digest(str(stored), agent_token)):
-        raise HTTPException(status_code=401, detail="Invalid agent credentials")
-    if agent.tenant_id is None:
-        raise HTTPException(status_code=409, detail="Agent is not assigned to a customer tenant")
+    agent, _device = authenticate_agent(db, agent_id=agent_id, token=agent_token)
     return agent
+
 
 def _response(ticket) -> ServiceTicketResponse:
     return ServiceTicketResponse.model_validate(ticket)

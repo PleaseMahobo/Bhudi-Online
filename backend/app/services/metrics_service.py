@@ -33,7 +33,7 @@ def record_heartbeat_metrics(
     missed_heartbeats: int | None = None,
     db_session=None,
 ) -> None:
-    """Record one sample. Always writes memory; best-effort DB + Prometheus."""
+    """Record one sample against the Agent's canonical Device identity."""
     if not agent_id or (
         cpu_percent is None
         and memory_percent is None
@@ -43,10 +43,40 @@ def record_heartbeat_metrics(
     ):
         return
 
+    # Resolve Device identity before recording anything. Agent IDs are runtime
+    # identities and must not become a parallel inventory key.
+    try:
+        from app.database.session import SessionLocal
+        from app.models.agent import Agent
+        from app.models.device import Device
+        from sqlalchemy import select
+
+        session = db_session or (SessionLocal() if SessionLocal is not None else None)
+        if session is None:
+            return
+        owns_session = session is not db_session
+        try:
+            resolved = session.execute(
+                select(Device.id)
+                .join(Agent, Agent.device_id == Device.id)
+                .where(
+                    Agent.id == uuid.UUID(str(agent_id)),
+                    Agent.tenant_id == Device.tenant_id,
+                )
+            ).scalar_one_or_none()
+            if resolved is None:
+                return
+            device_id = str(resolved)
+        finally:
+            if owns_session:
+                session.close()
+    except Exception:
+        return
+
     ts = _utcnow()
     sample = {
         "agent_id": agent_id,
-        "device_id": agent_id,
+        "device_id": device_id,
         "hostname": hostname,
         "cpu_percent": cpu_percent,
         "memory_percent": memory_percent,
@@ -58,7 +88,7 @@ def record_heartbeat_metrics(
         "ts": ts,
     }
     with _lock:
-        _MEMORY[agent_id].append(sample)
+        _MEMORY[device_id].append(sample)
 
     try:
         from app.core.prometheus_metrics import record_heartbeat as prom_heartbeat
@@ -66,6 +96,7 @@ def record_heartbeat_metrics(
         prom_heartbeat(
             status=status or "online",
             agent_id=agent_id,
+            device_id=device_id,
             hostname=hostname,
             cpu=cpu_percent,
             memory=memory_percent,
@@ -107,6 +138,7 @@ def _ensure_table(conn) -> None:
 def _persist_db(
     *,
     agent_id: str,
+    device_id: str,
     hostname: str | None,
     cpu_percent: float | None,
     memory_percent: float | None,
@@ -131,9 +163,11 @@ def _persist_db(
         owns_session = True
 
     try:
-        device_uuid = uuid.UUID(str(agent_id))
+        device_uuid = uuid.UUID(str(device_id))
     except Exception:
-        device_uuid = uuid.uuid5(uuid.NAMESPACE_URL, f"bhudi-agent:{agent_id}")
+        if owns_session:
+            session.close()
+        return
 
     try:
         _ensure_table(session.connection())

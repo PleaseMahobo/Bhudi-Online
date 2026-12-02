@@ -525,7 +525,23 @@ def poll_commands(ident: dict) -> list:
         timeout=15,
     )
     r.raise_for_status()
-    return r.json().get("commands") or []
+    commands = r.json().get("commands") or []
+    acknowledged = []
+    for command in commands:
+        command_id = str(command.get("command_id") or command.get("id") or "")
+        if not command_id:
+            continue
+        ack = requests.post(
+            api(f"/runtime/agents/{ident['agent_id']}/commands/{command_id}/ack"),
+            params={"agent_token": ident["agent_token"]},
+            json={"status": "running"},
+            timeout=15,
+        )
+        if ack.ok:
+            acknowledged.append(command)
+        else:
+            print(f"[runtime-command] acknowledgement failed id={command_id} status={ack.status_code}")
+    return acknowledged
 
 
 def poll_enterprise_commands(ident: dict) -> list:
@@ -752,18 +768,9 @@ def run_once(ident: dict) -> None:
         f"alerts={hb.get('alerts_raised', 0)}"
     )
 
-    for command in poll_enterprise_commands(ident):
-        command_id = command.get("command_id") or command.get("id")
-        if not command_id:
-            continue
-        print(f"[enterprise-command] {command_id}: {command.get('command_type')}")
-        try:
-            mark_enterprise_command_sent(ident, str(command_id))
-            result = execute_enterprise_command(command)
-            post_enterprise_result(ident, str(command_id), result)
-            print(f"[enterprise-result] exit={result.get('exit_code')}")
-        except Exception as exc:
-            print(f"[enterprise-command] processing failed: {exc}")
+    # All executable work is delivered through the tenant-scoped runtime
+    # command queue. Do not poll the legacy /agent/{id}/commands queue here;
+    # it can claim the same command before the runtime acknowledgement path.
 
     try:
         for cmd in poll_commands(ident):
@@ -773,11 +780,6 @@ def run_once(ident: dict) -> None:
             print(f"[result] exit={result['exit_code']}")
     except Exception as exc:
         print(f"[command] poll/process failed: {exc}")
-
-    try:
-        process_deployments(ident)
-    except Exception as exc:
-        print(f"[deploy] cycle failed: {exc}")
 
     _security_cycle += 1
     if _security_cycle >= SECURITY_SCAN_EVERY:

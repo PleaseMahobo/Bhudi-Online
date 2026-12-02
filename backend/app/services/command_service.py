@@ -12,7 +12,7 @@ from app.models.agent_command import (
     CommandStatus,
 )
 from app.repositories.agent_command_repository import AgentCommandRepository
-from app.repositories.agent_repository import AgentRepository
+from app.services.device_access_service import DeviceAccessService
 
 
 class CommandService:
@@ -36,7 +36,7 @@ class CommandService:
 
         self.db = db
         self.commands = AgentCommandRepository(db)
-        self.agents = AgentRepository(db)
+        self.device_access = DeviceAccessService(db)
 
     ####################################################################
     # Validation
@@ -47,17 +47,15 @@ class CommandService:
         agent_id: uuid.UUID,
     ) -> Agent:
 
-        agent = self.agents.get(agent_id)
-
-        if agent is None:
-            raise ValueError("Agent does not exist.")
-
-        if not agent.enabled:
-            raise ValueError("Agent disabled.")
+        try:
+            _device, agent = self.device_access.get_device_for_agent_system(
+                agent_id=agent_id,
+            )
+        except Exception as exc:
+            raise ValueError("Agent is not attached to an active tenant Device.") from exc
 
         if not agent.approved:
             raise ValueError("Agent not approved.")
-
         return agent
 
     ####################################################################

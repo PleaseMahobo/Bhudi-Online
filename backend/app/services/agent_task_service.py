@@ -8,6 +8,8 @@ from sqlalchemy.orm import Session
 from app.models.agent_command import AgentCommand
 from app.models.command_status import CommandStatus
 from app.repositories.agent_command_repository import AgentCommandRepository
+from app.models.agent import Agent
+from app.models.device import Device
 
 
 class AgentTaskService:
@@ -35,9 +37,15 @@ class AgentTaskService:
 
         return (
             self.db.query(AgentCommand)
+            .join(Agent, Agent.id == AgentCommand.agent_id)
+            .join(Device, Device.id == Agent.device_id)
             .filter(
                 AgentCommand.agent_id == agent_id,
-                AgentCommand.status == CommandStatus.QUEUED,
+                Agent.tenant_id == Device.tenant_id,
+                Agent.enabled.is_(True),
+                Agent.revoked.is_(False),
+                Agent.quarantined.is_(False),
+                AgentCommand.status == CommandStatus.PENDING,
             )
             .order_by(
                 AgentCommand.priority.desc(),

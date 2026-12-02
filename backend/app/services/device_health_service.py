@@ -294,11 +294,9 @@ class DeviceHealthService:
                     agent.ip_address = ip_address
                     agent.last_ip_address = ip_address
 
-            device = (
-                self.db.query(Device).filter(Device.id == agent_uuid).first()
-            )
-            if device is None and agent and agent.device_id:
-                device = self.db.get(Device, agent.device_id)
+            device = self.db.get(Device, agent.device_id) if agent and agent.device_id else None
+            if device is not None and agent is not None and device.tenant_id != agent.tenant_id:
+                device = None
             if device:
                 device.status = "online"
                 device.last_seen = now
@@ -454,7 +452,11 @@ class DeviceHealthService:
 
         agents = (
             self.db.query(Agent)
+            .join(Device, Device.id == Agent.device_id)
+            .filter(Device.tenant_id == Agent.tenant_id)
+            .filter(Agent.enabled.is_(True))
             .filter(Agent.revoked.is_(False))
+            .filter(Agent.quarantined.is_(False))
             .filter(Agent.status.in_(["online", "overdue", "unknown"]))
             .all()
         )
@@ -484,6 +486,7 @@ class DeviceHealthService:
 
         devices = (
             self.db.query(Device)
+            .filter(Device.tenant_id.is_not(None))
             .filter(Device.status.in_(["online", "overdue", "unknown"]))
             .all()
         )

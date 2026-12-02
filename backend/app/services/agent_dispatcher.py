@@ -10,6 +10,7 @@ from app.models.agent import Agent
 from app.models.agent_command import AgentCommand
 from app.repositories.agent_repository import AgentRepository
 from app.repositories.agent_command_repository import AgentCommandRepository
+from app.services.device_access_service import DeviceAccessService
 
 
 class AgentDispatcher:
@@ -29,6 +30,7 @@ class AgentDispatcher:
 
         self.agent_repo = AgentRepository(db)
         self.command_repo = AgentCommandRepository(db)
+        self.device_access = DeviceAccessService(db)
 
     def queue_command(
         self,
@@ -40,12 +42,21 @@ class AgentDispatcher:
         priority: int = 5,
         timeout_seconds: int | None = None,
         requires_reboot: bool = False,
+        tenant_id: uuid.UUID | None = None,
     ) -> AgentCommand:
 
-        agent = self.agent_repo.get(agent_id)
-
-        if agent is None:
-            raise ValueError("Agent not found.")
+        if tenant_id is not None:
+            device, agent = self.device_access.get_device_for_agent(
+                agent_id=agent_id,
+                tenant_id=tenant_id,
+            )
+        else:
+            # Background workers are still required to resolve through the
+            # canonical Device row; Agent-only dispatch is prohibited.
+            device, agent = self.device_access.get_device_for_agent_system(
+                agent_id=agent_id,
+            )
+        payload = {**(payload or {}), "device_id": str(device.id)}
 
         if not agent.enabled:
             raise ValueError("Agent disabled.")
@@ -56,6 +67,7 @@ class AgentDispatcher:
             command_type=command_type,
             payload=payload or {},
             priority=priority,
+            queued_at=datetime.now(timezone.utc),
             issued_by=requested_by,
             timeout_seconds=timeout_seconds or agent.command_timeout,
             requires_reboot=requires_reboot,
@@ -86,6 +98,15 @@ class AgentDispatcher:
         self.db.commit()
         self.db.refresh(command)
 
+        return command
+
+    def mark_running(self, command_id: uuid.UUID) -> AgentCommand:
+        command = self.command_repo.get(command_id)
+        if command is None:
+            raise ValueError("Command not found.")
+        self.command_repo.mark_running(command_id)
+        self.db.commit()
+        self.db.refresh(command)
         return command
 
     def mark_completed(

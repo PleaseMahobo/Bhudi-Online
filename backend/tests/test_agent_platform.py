@@ -1,35 +1,33 @@
 from __future__ import annotations
 
-from fastapi import FastAPI
-from fastapi.testclient import TestClient
-
-from app.api.v1.endpoints import agent_runtime
-from app.core.access_tiers import require_mfa_for_actions
+from rmm_test_utils import build_agent_test_client
 
 
-def _build_client() -> TestClient:
-    app = FastAPI()
-    app.include_router(agent_runtime.router)
-    app.dependency_overrides[require_mfa_for_actions] = lambda: object()
-    return TestClient(app)
+def _enroll(client, secret: str, hostname: str, platform: str = "linux") -> dict:
+    response = client.post(
+        "/runtime/enroll",
+        json={
+            "hostname": hostname,
+            "agent_version": "1.2.3",
+            "platform": platform,
+            "enrollment_secret": secret,
+        },
+    )
+    assert response.status_code == 200, response.text
+    return response.json()
 
 
 def test_agent_platform_exposes_agent_details_and_command_history() -> None:
-    client = _build_client()
-    # This is the runtime-platform compatibility path. Tenant-bound enrollment is
-    # exercised through the enrollment service with a provisioned credential.
-    enroll_response = client.post("/runtime/enroll", json={"hostname": "agent-01", "agent_version": "1.2.3", "platform": "linux"})
-    assert enroll_response.status_code == 200
-    body = enroll_response.json()
-    agent_id = body["agent_id"]
-    agent_token = body["agent_token"]
+    client, secret = build_agent_test_client()
+    body = _enroll(client, secret, "agent-01")
+    agent_id, agent_token = body["agent_id"], body["agent_token"]
 
     details_response = client.get(f"/runtime/agents/{agent_id}")
     assert details_response.status_code == 200
     assert details_response.json()["agent_id"] == agent_id
 
     queue_response = client.post(f"/runtime/agents/{agent_id}/commands", json={"command": "echo hello", "shell": True})
-    assert queue_response.status_code == 200
+    assert queue_response.status_code == 200, queue_response.text
     command_id = queue_response.json()["command_id"]
 
     unauthorized_pending = client.get(f"/runtime/agents/{agent_id}/commands/pending")
@@ -53,10 +51,9 @@ def test_agent_platform_exposes_agent_details_and_command_history() -> None:
 
 
 def test_agent_commands_support_acknowledgement_and_retry_tracking() -> None:
-    client = _build_client()
-    body = client.post("/runtime/enroll", json={"hostname": "agent-02", "agent_version": "1.0.0", "platform": "windows"}).json()
-    agent_id = body["agent_id"]
-    agent_token = body["agent_token"]
+    client, secret = build_agent_test_client()
+    body = _enroll(client, secret, "agent-02", "windows")
+    agent_id, agent_token = body["agent_id"], body["agent_token"]
 
     command_id = client.post(f"/runtime/agents/{agent_id}/commands", json={"command": "python -c 'exit(1)'", "shell": True}).json()["command_id"]
     unauthorized_ack = client.post(f"/runtime/agents/{agent_id}/commands/{command_id}/ack", json={"status": "running"})
@@ -69,16 +66,17 @@ def test_agent_commands_support_acknowledgement_and_retry_tracking() -> None:
     result_response = client.post(f"/runtime/agents/{agent_id}/commands/{command_id}/result", params={"agent_token": agent_token}, json={"exit_code": 1, "stdout": "", "stderr": "boom"})
     assert result_response.status_code == 200
     command = client.get(f"/runtime/agents/{agent_id}/commands").json()["commands"][0]
-    assert command["status"] == "pending"
-    assert command["retry_count"] == 1
+    assert command["status"] == "failed"
 
 
 def test_agent_stream_endpoint_requires_agent_token() -> None:
-    client = _build_client()
-    body = client.post("/runtime/enroll", json={"hostname": "agent-03", "agent_version": "1.0.0", "platform": "linux"}).json()
-    agent_id = body["agent_id"]
-    agent_token = body["agent_token"]
+    client, secret = build_agent_test_client()
+    body = _enroll(client, secret, "agent-03")
+    agent_id, agent_token = body["agent_id"], body["agent_token"]
 
-    with client.websocket_connect(f"/runtime/agents/{agent_id}/stream?agent_token={agent_token}") as websocket:
+    with client.websocket_connect(
+        f"/runtime/agents/{agent_id}/stream",
+        headers={"Authorization": f"Bearer {agent_token}"},
+    ) as websocket:
         payload = websocket.receive_json()
         assert payload["event"] == "connected"

@@ -18,7 +18,7 @@ import (
 
 // startRemoteTerminal connects to the backend session WebSocket and streams a local shell.
 // Protocol mirrors agent/streaming_session.py (terminal path).
-func startRemoteTerminal(serverURL, agentID string, command map[string]any) map[string]any {
+func startRemoteTerminal(serverURL, agentID, agentToken string, command map[string]any) map[string]any {
 	payload, _ := command["payload"].(map[string]any)
 	if payload == nil {
 		payload = map[string]any{}
@@ -36,7 +36,7 @@ func startRemoteTerminal(serverURL, agentID string, command map[string]any) map[
 		return resultErr(err.Error())
 	}
 
-	go runTerminalSession(wsURL, sessionID, shellName, cwd)
+	go runTerminalSession(wsURL, sessionID, shellName, cwd, agentToken)
 
 	return map[string]any{
 		"exit_code": 0,
@@ -67,10 +67,10 @@ func sessionWSURL(serverURL, sessionID, agentID string) (string, error) {
 	return fmt.Sprintf("%s://%s/api/v1/remote-access/sessions/%s/agent/%s", scheme, host, sessionID, agentID), nil
 }
 
-func runTerminalSession(wsURL, sessionID, shellName, cwd string) {
+func runTerminalSession(wsURL, sessionID, shellName, cwd, agentToken string) {
 	fmt.Println("[remote-terminal] connecting", wsURL)
 	dialer := websocket.Dialer{HandshakeTimeout: 20 * time.Second}
-	conn, resp, err := dialer.Dial(wsURL, nil)
+	conn, resp, err := dialer.Dial(wsURL, websocketHeader(agentToken))
 	if err != nil {
 		status := 0
 		if resp != nil {

@@ -2,6 +2,10 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"crypto/sha256"
+	"net/url"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -43,7 +47,7 @@ type enrollResp struct {
 
 type heartbeatReq struct {
 	AgentID       string   `json:"agent_id"`
-	AgentToken    string   `json:"agent_token"`
+	AgentToken    string   `json:"-"`
 	Status        string   `json:"status"`
 	CPUPercent    *float64 `json:"cpu_percent"`
 	MemoryPercent *float64 `json:"memory_percent"`
@@ -56,8 +60,9 @@ type commandItem struct {
 	CommandID   string         `json:"command_id"`
 	Command     string         `json:"command"`
 	Shell       bool           `json:"shell"`
-	CommandType string         `json:"command_type"`
-	Payload     map[string]any `json:"payload"`
+	CommandType    string         `json:"command_type"`
+	TimeoutSeconds int            `json:"timeout_seconds"`
+	Payload        map[string]any `json:"payload"`
 }
 
 func runAgent(cfg runConfig) {
@@ -104,31 +109,54 @@ func runAgent(cfg runConfig) {
 	}
 }
 
+var commandSlots = make(chan struct{}, 4)
+
 func cycle(client *http.Client, server string, ident *identity) error {
 	if err := sendHeartbeat(client, server, *ident); err != nil {
 		return err
 	}
-	// Commands are polled only through the agent-authenticated runtime endpoint.
-	// Do not call the legacy /api/v1/agents/... enterprise routes; they are not
-	// agent polling endpoints and produced repeated HTTP 405 noise.
+	// Polling and execution are decoupled: a long patch/script/install must not
+	// block the next heartbeat. The server leaves work queued until we ACK it.
 	cmds, err := pollCommands(client, server, *ident)
 	if err != nil {
 		return err
 	}
-	for _, c := range cmds {
-		result := executeEnterpriseCommand(server, *ident, map[string]any{
-			"command_id":   c.CommandID,
-			"command":      c.Command,
-			"shell":        c.Shell,
-			"command_type": c.CommandType,
-			"payload":      c.Payload,
-		})
-		code, _ := result["exit_code"].(int)
-		out := str(result["stdout"])
-		errOut := str(result["stderr"])
-		_ = postResult(client, server, *ident, c.CommandID, code, out, errOut)
+	for _, item := range cmds {
+		select {
+		case commandSlots <- struct{}{}:
+		default:
+			// Leave this command queued on the server; another heartbeat will
+			// poll it after an execution slot becomes available.
+			continue
+		}
+		if err := acknowledgeCommand(client, server, *ident, item.CommandID); err != nil {
+			<-commandSlots
+			continue
+		}
+		go func(c commandItem) {
+			defer func() { <-commandSlots }()
+			result := executeEnterpriseCommand(server, *ident, map[string]any{
+				"command_id": c.CommandID,
+				"command": c.Command,
+				"shell": c.Shell,
+				"command_type": c.CommandType,
+				"timeout_seconds": c.TimeoutSeconds,
+				"payload": c.Payload,
+			})
+			code, _ := result["exit_code"].(int)
+			out := str(result["stdout"])
+			errOut := str(result["stderr"])
+			if err := postResult(client, server, *ident, c.CommandID, code, out, errOut); err != nil {
+				fmt.Printf("[command] result report failed id=%s: %v\n", c.CommandID, err)
+			}
+		}(item)
 	}
 	return nil
+}
+
+func acknowledgeCommand(client *http.Client, server string, ident identity, commandID string) error {
+	url := fmt.Sprintf("%s/api/v1/runtime/agents/%s/commands/%s/ack", server, ident.AgentID, commandID)
+	return postJSONAuthClient(client, url, map[string]any{"status": "running"}, ident.AgentToken, nil)
 }
 
 func str(v any) string {
@@ -150,14 +178,18 @@ func executeEnterpriseCommand(server string, ident identity, cmd map[string]any)
 		payload = map[string]any{}
 	}
 	switch ctype {
+	case "script.execute":
+		return runScript(payload, intFromAny(cmd["timeout_seconds"], 300))
+	case "software.install":
+		return runSoftwareInstall(payload, intFromAny(cmd["timeout_seconds"], 300))
 	case "patch_scan":
 		return runPatchScan(payload)
 	case "patch_install":
 		return runPatchInstall(payload)
 	case "remote.desktop.start":
-		return startRemoteDesktop(server, ident.AgentID, cmd)
+		return startRemoteDesktop(server, ident.AgentID, ident.AgentToken, cmd)
 	case "remote.terminal.start":
-		return startRemoteTerminal(server, ident.AgentID, cmd)
+		return startRemoteTerminal(server, ident.AgentID, ident.AgentToken, cmd)
 	default:
 		command := str(cmd["command"])
 		if command == "" {
@@ -266,7 +298,7 @@ func sendHeartbeat(client *http.Client, server string, ident identity) error {
 		Hostname:      &host,
 	}
 	var raw map[string]any
-	if err := postJSONClient(client, server+"/api/v1/runtime/heartbeat", req, &raw); err != nil {
+	if err := postJSONAuthClient(client, server+"/api/v1/runtime/heartbeat", req, ident.AgentToken, &raw); err != nil {
 		return err
 	}
 	pending, _ := raw["pending_commands"].(float64)
@@ -275,11 +307,13 @@ func sendHeartbeat(client *http.Client, server string, ident identity) error {
 }
 
 func pollCommands(client *http.Client, server string, ident identity) ([]commandItem, error) {
-	// Agent polling uses the agent-authenticated pending endpoint. The generic
-	// /commands endpoint is a portal/history endpoint and may require a user
-	// session, which caused a healthy agent to receive a misleading HTTP 401.
-	url := fmt.Sprintf("%s/api/v1/runtime/agents/%s/commands/pending?agent_token=%s", server, ident.AgentID, ident.AgentToken)
-	res, err := client.Get(url)
+	url := fmt.Sprintf("%s/api/v1/runtime/agents/%s/commands/pending", server, ident.AgentID)
+	req, err := http.NewRequest(http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+ident.AgentToken)
+	res, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -298,15 +332,208 @@ func pollCommands(client *http.Client, server string, ident identity) ([]command
 }
 
 func postResult(client *http.Client, server string, ident identity, commandID string, exitCode int, stdout, stderr string) error {
-	url := fmt.Sprintf("%s/api/v1/runtime/agents/%s/commands/%s/result?agent_token=%s", server, ident.AgentID, commandID, ident.AgentToken)
+	url := fmt.Sprintf("%s/api/v1/runtime/agents/%s/commands/%s/result", server, ident.AgentID, commandID)
 	body := map[string]any{"exit_code": exitCode, "stdout": stdout, "stderr": stderr}
-	b, _ := json.Marshal(body)
-	res, err := client.Post(url, "application/json", bytes.NewReader(b))
-	if err != nil {
-		return err
+	return postJSONAuthClient(client, url, body, ident.AgentToken, nil)
+}
+
+func runSoftwareInstall(payload map[string]any, timeoutSeconds int) map[string]any {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeoutSeconds)*time.Second)
+	defer cancel()
+	packageData, _ := payload["package"].(map[string]any)
+	if packageData == nil {
+		return map[string]any{"exit_code": 2, "stdout": "", "stderr": "deployment package metadata is missing"}
 	}
-	defer res.Body.Close()
-	return nil
+	action := strings.ToLower(str(payload["action"]))
+	wingetID := str(packageData["winget_id"])
+	chocoID := str(packageData["choco_id"])
+	installArgs := str(packageData["install_args"])
+	uninstallArgs := str(packageData["uninstall_args"])
+	uninstallCommand := str(packageData["uninstall_command"])
+
+	if action == "rollback" || action == "uninstall" {
+		if strings.TrimSpace(uninstallCommand) != "" {
+			code, out, errOut := runShell(uninstallCommand, true)
+			return map[string]any{"exit_code": code, "stdout": out, "stderr": errOut}
+		}
+		if runtime.GOOS == "windows" && wingetID != "" {
+			args := []string{"uninstall", "--id", wingetID, "--exact", "--silent"}
+			return runSoftwareCommand(ctx, "winget", append(args, strings.Fields(uninstallArgs)...))
+		}
+		if runtime.GOOS == "windows" && chocoID != "" {
+			args := []string{"uninstall", chocoID, "-y", "--no-progress"}
+			return runSoftwareCommand(ctx, "choco", append(args, strings.Fields(uninstallArgs)...))
+		}
+		return map[string]any{"exit_code": 2, "stdout": "", "stderr": "no supported uninstall command is configured"}
+	}
+
+	if runtime.GOOS == "windows" && wingetID != "" {
+		args := []string{"install", "--id", wingetID, "--exact", "--silent", "--accept-package-agreements", "--accept-source-agreements"}
+		return runSoftwareCommand(ctx, "winget", append(args, strings.Fields(installArgs)...))
+	}
+	if runtime.GOOS == "windows" && chocoID != "" {
+		args := []string{"install", chocoID, "-y", "--no-progress"}
+		return runSoftwareCommand(ctx, "choco", append(args, strings.Fields(installArgs)...))
+	}
+
+	sourceURL := str(packageData["source_url"])
+	if sourceURL == "" {
+		return map[string]any{"exit_code": 2, "stdout": "", "stderr": "package has no supported repository ID or download URL"}
+	}
+	fileName := str(packageData["file_name"])
+	if fileName == "" {
+		fileName = filepath.Base(sourceURL)
+	}
+	path, size, err := downloadDeploymentPackage(ctx, sourceURL, fileName, str(packageData["sha256"]))
+	if err != nil {
+		return map[string]any{"exit_code": 1, "stdout": "", "stderr": err.Error()}
+	}
+	defer os.Remove(path)
+
+	var cmd *exec.Cmd
+	switch {
+	case runtime.GOOS == "windows" && strings.HasSuffix(strings.ToLower(path), ".msi"):
+		args := []string{"/i", path, "/qn", "/norestart"}
+		cmd = exec.CommandContext(ctx, "msiexec.exe", append(args, strings.Fields(installArgs)...)...)
+	case runtime.GOOS == "windows":
+		cmd = exec.CommandContext(ctx, path, strings.Fields(installArgs)...)
+	case runtime.GOOS == "darwin" && strings.HasSuffix(strings.ToLower(path), ".pkg"):
+		cmd = exec.CommandContext(ctx, "/usr/sbin/installer", "-pkg", path, "-target", "/")
+	case runtime.GOOS == "linux" && strings.HasSuffix(strings.ToLower(path), ".deb"):
+		cmd = exec.CommandContext(ctx, "dpkg", "-i", path)
+	default:
+		return map[string]any{"exit_code": 2, "stdout": "", "stderr": "downloaded package format is not supported on this platform", "download_bytes": size}
+	}
+	code, out, errOut := runSoftwareExec(cmd)
+	return map[string]any{
+		"exit_code": code, "stdout": out, "stderr": errOut,
+		"download_bytes": size, "reboot_required": packageData["requires_reboot"],
+	}
+}
+
+func runSoftwareCommand(ctx context.Context, binary string, args []string) map[string]any {
+	cmd := exec.CommandContext(ctx, binary, args...)
+	code, out, errOut := runSoftwareExec(cmd)
+	return map[string]any{"exit_code": code, "stdout": out, "stderr": errOut}
+}
+
+func runSoftwareExec(cmd *exec.Cmd) (int, string, string) {
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	err := cmd.Run()
+	code := 0
+	if err != nil {
+		if exitErr, ok := err.(*exec.ExitError); ok {
+			code = exitErr.ExitCode()
+		} else {
+			code = 1
+			stderr.WriteString(err.Error())
+		}
+	}
+	return code, stdout.String(), stderr.String()
+}
+
+func downloadDeploymentPackage(ctx context.Context, sourceURL, fileName, expectedSHA256 string) (string, int64, error) {
+	parsed, err := url.Parse(sourceURL)
+	if err != nil || parsed.Scheme != "https" || parsed.Host == "" {
+		return "", 0, fmt.Errorf("package source URL must use HTTPS")
+	}
+	if strings.TrimSpace(expectedSHA256) == "" {
+		return "", 0, fmt.Errorf("custom package downloads require a SHA-256 checksum")
+	}
+	client := &http.Client{Timeout: 20 * time.Minute}
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, sourceURL, nil)
+	if err != nil {
+		return "", 0, err
+	}
+	response, err := client.Do(request)
+	if err != nil {
+		return "", 0, err
+	}
+	defer response.Body.Close()
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return "", 0, fmt.Errorf("package download returned HTTP %d", response.StatusCode)
+	}
+	ext := filepath.Ext(filepath.Base(fileName))
+	file, err := os.CreateTemp("", "bhudi-deploy-*"+ext)
+	if err != nil {
+		return "", 0, err
+	}
+	path := file.Name()
+	hasher := sha256.New()
+	size, copyErr := io.Copy(io.MultiWriter(file, hasher), io.LimitReader(response.Body, 1<<30+1))
+	closeErr := file.Close()
+	if copyErr != nil || closeErr != nil {
+		_ = os.Remove(path)
+		if copyErr != nil { return "", 0, copyErr }
+		return "", 0, closeErr
+	}
+	if size > 1<<30 {
+		_ = os.Remove(path)
+		return "", 0, fmt.Errorf("package exceeds 1 GiB safety limit")
+	}
+	if expectedSHA256 != "" && !strings.EqualFold(hex.EncodeToString(hasher.Sum(nil)), expectedSHA256) {
+		_ = os.Remove(path)
+		return "", 0, fmt.Errorf("package SHA-256 verification failed")
+	}
+	return path, size, nil
+}
+
+func intFromAny(value any, fallback int) int {
+	switch v := value.(type) {
+	case int:
+		if v > 0 { return v }
+	case int64:
+		if v > 0 { return int(v) }
+	case float64:
+		if v > 0 { return int(v) }
+	}
+	return fallback
+}
+
+func runScript(payload map[string]any, timeoutSeconds int) map[string]any {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeoutSeconds)*time.Second)
+	defer cancel()
+	script := str(payload["script_content"])
+	shellName := strings.ToLower(str(payload["script_shell"]))
+	if strings.TrimSpace(script) == "" {
+		return map[string]any{"exit_code": 2, "stdout": "", "stderr": "script content is empty"}
+	}
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "windows":
+		if shellName == "cmd" {
+			cmd = exec.CommandContext(ctx, "cmd.exe", "/C", script)
+		} else {
+			cmd = exec.CommandContext(ctx, "powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script)
+		}
+	case "darwin":
+		if shellName == "bash" {
+			cmd = exec.CommandContext(ctx, "/bin/bash", "-lc", script)
+		} else {
+			cmd = exec.CommandContext(ctx, "/bin/zsh", "-lc", script)
+		}
+	default:
+		if shellName == "sh" {
+			cmd = exec.CommandContext(ctx, "/bin/sh", "-c", script)
+		} else {
+			cmd = exec.CommandContext(ctx, "/bin/bash", "-lc", script)
+		}
+	}
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	code := 0
+	if err != nil {
+		if exitErr, ok := err.(*exec.ExitError); ok {
+			code = exitErr.ExitCode()
+		} else {
+			code = 1
+			stderr.WriteString(err.Error())
+		}
+	}
+	return map[string]any{"exit_code": code, "stdout": stdout.String(), "stderr": stderr.String()}
 }
 
 func runShell(command string, shell bool) (int, string, string) {
@@ -332,6 +559,32 @@ func runShell(command string, shell bool) (int, string, string) {
 		}
 	}
 	return code, stdout.String(), stderr.String()
+}
+
+func postJSONAuthClient(client *http.Client, url string, in any, token string, out any) error {
+	b, err := json.Marshal(in)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(b))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+token)
+	res, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	body, _ := io.ReadAll(res.Body)
+	if res.StatusCode >= 300 {
+		return fmt.Errorf("HTTP %d: %s", res.StatusCode, string(body))
+	}
+	if out == nil || len(body) == 0 {
+		return nil
+	}
+	return json.Unmarshal(body, out)
 }
 
 func postJSON(url string, in any, out any) error {

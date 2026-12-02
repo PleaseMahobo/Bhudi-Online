@@ -11,6 +11,8 @@ from app.models.software_deployment import (
     DeploymentTarget,
     SoftwarePackage,
 )
+from app.services.device_access_service import DeviceAccessService
+from app.services.agent_dispatcher import AgentDispatcher
 from app.schemas.software_deployment import (
     DeploymentJobCreate,
     DeploymentJobSummary,
@@ -89,10 +91,13 @@ class SoftwareDeploymentService:
     def list_packages(
         self,
         *,
+        tenant_id: UUID,
         package_type: str | None = None,
         active_only: bool = False,
     ) -> list[SoftwarePackage]:
-        q = self.db.query(SoftwarePackage)
+        q = self.db.query(SoftwarePackage).filter(
+            (SoftwarePackage.tenant_id == tenant_id) | (SoftwarePackage.tenant_id.is_(None))
+        )
         if package_type:
             q = q.filter(SoftwarePackage.package_type == package_type)
         if active_only:
@@ -154,13 +159,40 @@ class SoftwareDeploymentService:
         self.db.add(job)
         self.db.flush()
 
+        if payload.tenant_id is None or not payload.device_ids or payload.hostnames:
+            raise ValueError("tenant_scoped_canonical_device_targets_required")
+        access = DeviceAccessService(self.db)
         for did in list(payload.device_ids or []):
-            self.db.add(
-                DeploymentTarget(job_id=job.id, device_id=did, status="pending")
+            device, agent = access.get_agent_for_device(
+                device_id=did,
+                tenant_id=payload.tenant_id,
             )
-        for hn in list(payload.hostnames or []):
-            self.db.add(
-                DeploymentTarget(job_id=job.id, hostname=hn, status="pending")
+            target = DeploymentTarget(
+                job_id=job.id,
+                device_id=device.id,
+                agent_id=agent.id,
+                hostname=device.hostname or agent.hostname,
+                status="pending",
+            )
+            self.db.add(target)
+            self.db.flush()
+            requested_by = None
+            if payload.created_by:
+                try:
+                    requested_by = UUID(str(payload.created_by))
+                except ValueError:
+                    requested_by = None
+            command_payload = self.agent_payload(job.id, target.id)
+            command_payload["device_id"] = str(device.id)
+            AgentDispatcher(self.db).queue_command(
+                agent_id=agent.id,
+                tenant_id=payload.tenant_id,
+                requested_by=requested_by,
+                command_type="software.install",
+                payload=command_payload,
+                priority=65,
+                timeout_seconds=pkg.timeout_seconds,
+                requires_reboot=pkg.requires_reboot,
             )
 
         self._recompute_job_counts(job)
@@ -176,10 +208,11 @@ class SoftwareDeploymentService:
     def list_jobs(
         self,
         *,
+        tenant_id: UUID,
         status: str | None = None,
         package_id: UUID | None = None,
     ) -> list[DeploymentJob]:
-        q = self.db.query(DeploymentJob)
+        q = self.db.query(DeploymentJob).filter(DeploymentJob.tenant_id == tenant_id)
         if status:
             q = q.filter(DeploymentJob.status == status)
         if package_id:
@@ -410,37 +443,26 @@ class SoftwareDeploymentService:
     def pending_for_agent(
         self,
         *,
-        hostname: str | None = None,
-        device_id: UUID | None = None,
-        agent_id: UUID | None = None,
+        tenant_id: UUID,
+        device_id: UUID,
+        agent_id: UUID,
     ) -> list[dict]:
         """
         Return full agent payloads for pending targets matching this agent.
 
         Jobs must be queued or running. Targets must be pending.
         """
-        if not hostname and not device_id and not agent_id:
-            return []
-
         q = (
             self.db.query(DeploymentTarget)
             .join(DeploymentJob, DeploymentTarget.job_id == DeploymentJob.id)
             .filter(
+                DeploymentJob.tenant_id == tenant_id,
+                DeploymentTarget.device_id == device_id,
+                DeploymentTarget.agent_id == agent_id,
                 DeploymentTarget.status == "pending",
                 DeploymentJob.status.in_(["queued", "running", "pending"]),
             )
         )
-        clauses = []
-        if hostname:
-            clauses.append(DeploymentTarget.hostname == hostname)
-        if device_id:
-            clauses.append(DeploymentTarget.device_id == device_id)
-        if agent_id:
-            clauses.append(DeploymentTarget.agent_id == agent_id)
-
-        from sqlalchemy import or_
-
-        q = q.filter(or_(*clauses))
         targets = q.order_by(DeploymentTarget.created_at.asc()).limit(20).all()
 
         out: list[dict] = []

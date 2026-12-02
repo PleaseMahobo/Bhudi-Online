@@ -1,21 +1,9 @@
 from __future__ import annotations
 
-from fastapi import FastAPI
-from fastapi.testclient import TestClient
-
-from app.api.v1.endpoints import agent_runtime
-from app.core.access_tiers import require_mfa_for_actions
-
-
-def _build_client() -> TestClient:
-    app = FastAPI()
-    app.include_router(agent_runtime.router)
-    app.dependency_overrides[require_mfa_for_actions] = lambda: object()
-    return TestClient(app)
+from rmm_test_utils import build_agent_test_client
 
 
 def test_common_package_tasks_translate_to_os_specific_commands() -> None:
-    client = _build_client()
     cases = [
         ("linux", "install nginx", "sudo apt-get update && sudo apt-get install -y nginx"),
         ("linux", "update nginx", "sudo apt-get update && sudo apt-get install -y nginx"),
@@ -25,10 +13,20 @@ def test_common_package_tasks_translate_to_os_specific_commands() -> None:
         ("darwin", "uninstall nginx", "brew uninstall nginx"),
     ]
     for platform_name, raw_command, expected in cases:
-        response = client.post("/runtime/enroll", json={"hostname": f"{platform_name}-agent", "agent_version": "1.0.0", "platform": platform_name})
+        client, secret = build_agent_test_client()
+        response = client.post(
+            "/runtime/enroll",
+            json={
+                "hostname": f"{platform_name}-agent",
+                "agent_version": "1.0.0",
+                "platform": platform_name,
+                "enrollment_secret": secret,
+            },
+        )
+        assert response.status_code == 200, response.text
         agent_id = response.json()["agent_id"]
         queue = client.post(f"/runtime/agents/{agent_id}/commands", json={"command": raw_command, "shell": True})
-        assert queue.status_code == 200
+        assert queue.status_code == 200, queue.text
         command_id = queue.json()["command_id"]
         details = client.get(f"/runtime/agents/{agent_id}/commands/{command_id}")
         assert details.status_code == 200

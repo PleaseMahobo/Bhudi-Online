@@ -26,6 +26,7 @@ from app.models.device_management import (
 from app.models.monitoring import MonitoringAlert, MonitoringCheck
 from app.models.action import Action
 from app.models.agent import Agent
+from app.models.agent_enrollment import AgentEnrollment
 from app.models.agent_command import AgentCommand
 from app.models.automation_log import AutomationLog
 from app.models.device import Device
@@ -34,6 +35,7 @@ from app.models.incident import Incident
 from app.models.response_action import ResponseAction
 from app.models.script import Script
 from app.models.script_task import ScriptTask
+from app.models.software_deployment import SoftwarePackage, DeploymentJob, DeploymentTarget, DeploymentEvent
 from app.models.permission import Permission
 from app.models.refresh_token import RefreshToken
 from app.models.role import Role
@@ -42,7 +44,7 @@ from app.models.secret_entry import SecretEntry
 from app.models.tenant import Tenant
 from app.models.user import User
 from app.models.user_role import UserRole
-from app.models.msp import Organization, Site, Technician, BillingPlan, TenantSubscription
+from app.models.msp import Organization, Site, TenantSubscription, BillingPlan, Technician, BillingPlan, TenantSubscription
 from app.models.itsm import ServiceTicket, TicketAssetLink, TicketWorkNote
 from app.models.itsm_extended import (
     ITSMSLAPolicy,
@@ -83,7 +85,12 @@ def _bootstrap_metadata_for_engine() -> MetaData:
             MonitoringAlert,
             Device,
             Agent,
+            AgentEnrollment,
             AgentCommand,
+            SoftwarePackage,
+            DeploymentJob,
+            DeploymentTarget,
+            DeploymentEvent,
             Incident,
             Action,
             AutomationLog,

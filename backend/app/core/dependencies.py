@@ -42,20 +42,13 @@ def get_optional_access_token(request: Request) -> str | None:
     return request.cookies.get("access_token")
 
 
-def get_current_user(
-    token: str = Depends(get_access_token),
-    db: Session = Depends(get_db),
-):
+def resolve_user_from_access_token(db: Session, token: str):
     """Resolve a Bhudi user from a Supabase access token or legacy Bhudi JWT."""
-    # Supabase tokens are JWTs, but they do not carry Bhudi's legacy JWT
-    # claims. Resolve them first so the legacy decoder cannot reject a valid
-    # Supabase token before the Supabase identity fallback is attempted.
     try:
         return resolve_supabase_user(db, token)
     except SupabaseIdentityError:
         pass
 
-    # Preserve compatibility with existing Bhudi-issued JWT sessions.
     try:
         user_id = UUID(extract_access_token_subject(token))
         user = UserRepository(db).get_by_id(user_id)
@@ -67,8 +60,14 @@ def get_current_user(
         raise
     except Exception:
         pass
-
     raise authentication_error("Invalid authentication credentials")
+
+
+def get_current_user(
+    token: str = Depends(get_access_token),
+    db: Session = Depends(get_db),
+):
+    return resolve_user_from_access_token(db, token)
 
 
 def get_optional_user(
@@ -259,7 +258,7 @@ def is_authenticated(request: Request) -> bool:
 
 __all__ = [
     "authentication_error", "authorization_error", "get_access_token",
-    "get_optional_access_token", "get_current_user", "get_optional_user",
+    "get_optional_access_token", "get_current_user", "get_optional_user", "resolve_user_from_access_token",
     "require_active_user", "require_role", "require_admin", "require_permission",
     "has_permission", "require_tenant_user", "get_user_tenant_id",
     "ensure_user_has_tenant", "verify_resource_owner", "get_security_context",

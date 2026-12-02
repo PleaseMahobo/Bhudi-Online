@@ -16,6 +16,7 @@ from sqlalchemy import (
     Boolean,
     DateTime,
     ForeignKey,
+    ForeignKeyConstraint,
     Index,
     Integer,
     Numeric,
@@ -49,6 +50,7 @@ class Organization(Base):
         Index("ix_organizations_status", "status"),
         Index("ix_organizations_slug", "slug"),
         UniqueConstraint("tenant_id", name="uq_organizations_tenant_id"),
+        UniqueConstraint("id", "tenant_id", name="uq_organizations_id_tenant_id"),
         UniqueConstraint("slug", name="uq_organizations_slug"),
     )
 
@@ -97,7 +99,10 @@ class Organization(Base):
     )
 
     sites: Mapped[list["Site"]] = relationship(
-        "Site", back_populates="organization", cascade="all, delete-orphan"
+        "Site",
+        back_populates="organization",
+        cascade="all, delete-orphan",
+        foreign_keys="Site.organization_id",
     )
     departments: Mapped[list["Department"]] = relationship(
         "Department", back_populates="organization", cascade="all, delete-orphan"
@@ -132,6 +137,12 @@ class Site(Base):
         Index("ix_sites_enabled", "enabled"),
         UniqueConstraint(
             "organization_id", "code", name="uq_sites_org_code"
+        ),
+        UniqueConstraint("id", "organization_id", "tenant_id", name="uq_sites_id_org_tenant"),
+        ForeignKeyConstraint(
+            ["organization_id", "tenant_id"],
+            ["organizations.id", "organizations.tenant_id"],
+            name="fk_sites_org_tenant_consistent",
         ),
     )
 
@@ -173,7 +184,9 @@ class Site(Base):
     )
 
     organization: Mapped["Organization"] = relationship(
-        "Organization", back_populates="sites"
+        "Organization",
+        back_populates="sites",
+        foreign_keys=[organization_id],
     )
     departments: Mapped[list["Department"]] = relationship(
         "Department", back_populates="site"

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import uuid
+from datetime import datetime, timezone
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -14,10 +15,13 @@ from app.core.access_tiers import require_mfa_for_actions
 from app.core.dependencies import get_current_user
 from app.database.session import get_db
 from app.models.agent import Agent
+from app.models.device import Device
+from app.models.tenant import Tenant
 from app.models.user import User
 
 
 TEST_AGENT_ID = "44444444-4444-4444-8444-44444444444d"
+AGENT_TOKEN = "remote-input-agent-token"
 
 
 def _build_client() -> TestClient:
@@ -32,17 +36,35 @@ def _build_client() -> TestClient:
     bootstrap.SessionLocal = session_factory
     bootstrap._bootstrap_metadata_for_engine().create_all(bind=engine)
 
+    tenant_id = uuid.uuid4()
+    device_id = uuid.uuid4()
+    user_id = uuid.uuid4()
     db = session_factory()
-    db.add(
-        Agent(
-            id=uuid.UUID(TEST_AGENT_ID),
-            hostname="input-agent-01",
-            platform="windows",
-            approved=True,
-            enabled=True,
-            command_timeout=300,
-        )
-    )
+    db.add(Tenant(id=tenant_id, name="Remote Input Tenant", created_at=datetime.now(timezone.utc)))
+    db.flush()
+    db.add(Device(
+        id=device_id,
+        tenant_id=tenant_id,
+        hostname="input-agent-01",
+        status="online",
+        created_at=datetime.now(timezone.utc),
+        last_seen=datetime.now(timezone.utc),
+    ))
+    db.add(Agent(
+        id=uuid.UUID(TEST_AGENT_ID),
+        device_id=device_id,
+        tenant_id=tenant_id,
+        hostname="input-agent-01",
+        platform="windows",
+        approved=True,
+        enabled=True,
+        revoked=False,
+        quarantined=False,
+        enrollment_token=AGENT_TOKEN,
+        registered_at=datetime.now(timezone.utc),
+        last_seen=datetime.now(timezone.utc),
+        command_timeout=300,
+    ))
     db.commit()
     db.close()
 
@@ -56,10 +78,22 @@ def _build_client() -> TestClient:
     app = FastAPI()
     app.include_router(remote_access.router)
     app.dependency_overrides[get_db] = override_get_db
-    test_user = User(id=uuid.uuid4(), email="input@example.com", active=True, mfa_enabled=True)
+    test_user = User(
+        id=user_id,
+        email="input@example.com",
+        tenant_id=tenant_id,
+        active=True,
+        mfa_enabled=True,
+    )
     app.dependency_overrides[get_current_user] = lambda: test_user
     app.dependency_overrides[require_mfa_for_actions] = lambda: test_user
-    return TestClient(app)
+
+    # WebSocket authentication resolves the same Supabase/legacy token path
+    # as HTTP. Keep this unit test independent of a real identity provider.
+    remote_access.resolve_user_from_access_token = lambda _db, _token: test_user
+    client = TestClient(app)
+    client.cookies.set("access_token", "test-user-access-token")
+    return client
 
 
 def test_authenticated_input_channel_is_separate_and_timestamped() -> None:
@@ -68,15 +102,19 @@ def test_authenticated_input_channel_is_separate_and_timestamped() -> None:
         "/remote-access/desktop",
         json={"agent_id": TEST_AGENT_ID, "session_mode": "control", "display_protocol": "native"},
     )
-    assert queued.status_code == 201
+    assert queued.status_code == 201, queued.text
     response = queued.json()
     session_id = response["session_id"]
     input_token = response["payload"]["input_token"]
     assert input_token
 
+    agent_headers = {"Authorization": f"Bearer {AGENT_TOKEN}"}
     with client.websocket_connect(f"/remote-access/sessions/{session_id}/dashboard") as dashboard_ws:
         dashboard_ws.receive_json()
-        with client.websocket_connect(f"/remote-access/sessions/{session_id}/agent/{TEST_AGENT_ID}") as agent_ws:
+        with client.websocket_connect(
+            f"/remote-access/sessions/{session_id}/agent/{TEST_AGENT_ID}",
+            headers=agent_headers,
+        ) as agent_ws:
             agent_ws.receive_json()
             dashboard_ws.receive_json()
 
@@ -85,7 +123,8 @@ def test_authenticated_input_channel_is_separate_and_timestamped() -> None:
             ) as input_dashboard_ws:
                 assert input_dashboard_ws.receive_json()["type"] == "input_channel_ready"
                 with client.websocket_connect(
-                    f"/remote-access/sessions/{session_id}/agent/{TEST_AGENT_ID}?channel=input&token={input_token}"
+                    f"/remote-access/sessions/{session_id}/agent/{TEST_AGENT_ID}?channel=input&token={input_token}",
+                    headers=agent_headers,
                 ) as input_agent_ws:
                     assert input_agent_ws.receive_json()["type"] == "input_channel_ready"
 
@@ -130,6 +169,7 @@ def test_input_channel_rejects_invalid_session_credential() -> None:
         "/remote-access/desktop",
         json={"agent_id": TEST_AGENT_ID, "session_mode": "control", "display_protocol": "native"},
     )
+    assert queued.status_code == 201
     session_id = queued.json()["session_id"]
 
     with client.websocket_connect(

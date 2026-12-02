@@ -102,6 +102,7 @@ class AgentCommandRepository:
             .where(AgentCommand.id == command_id)
             .values(
                 status=CommandStatus.RUNNING.value,
+                acknowledged=True,
                 started_at=datetime.now(timezone.utc),
             )
         )
@@ -176,6 +177,12 @@ class AgentCommandRepository:
             .values(
                 retry_count=command.retry_count + 1,
                 status=CommandStatus.PENDING.value,
+                acknowledged=False,
+                started_at=None,
+                completed_at=None,
+                stdout=None,
+                stderr=None,
+                result=None,
             )
         )
 

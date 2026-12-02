@@ -71,7 +71,11 @@ jobs:
                   "CREATE TABLE organizations (id UUID PRIMARY KEY, "
                   "tenant_id UUID NOT NULL REFERENCES tenants(id))"
               ))
-              connection.execute(text("CREATE TABLE sites (id UUID PRIMARY KEY)"))
+              connection.execute(text(
+                  "CREATE TABLE sites (id UUID PRIMARY KEY, "
+                  "tenant_id UUID NOT NULL REFERENCES tenants(id), "
+                  "organization_id UUID NOT NULL REFERENCES organizations(id))"
+              ))
               connection.execute(text(
                   "CREATE TABLE devices (id UUID PRIMARY KEY, "
                   "tenant_id UUID REFERENCES tenants(id))"
@@ -123,9 +127,16 @@ jobs:
               agent_site = connection.execute(
                   text("SELECT site_id FROM agents WHERE id = :id"), {"id": agent_id}
               ).scalar_one()
-          assert revision == "rmm_phase1_org_site_device_agent", revision
+          assert revision == "rmm_phase2_hierarchy_integrity", revision
           assert str(device_org) == expected_org, device_org
           assert str(agent_org) == expected_org, agent_org
           assert agent_site is None, agent_site
-          print(f"PostgreSQL migration and tenant-safe backfill verified at {revision}")
+          foreign_keys = {
+              table: {fk["name"] for fk in inspector.get_foreign_keys(table)}
+              for table in ("sites", "devices")
+          }
+          assert "fk_sites_org_tenant_consistent" in foreign_keys["sites"], foreign_keys
+          assert "fk_devices_org_tenant_consistent" in foreign_keys["devices"], foreign_keys
+          assert "fk_devices_site_org_tenant_consistent" in foreign_keys["devices"], foreign_keys
+          print(f"PostgreSQL hierarchy constraints and tenant-safe backfill verified at {revision}")
           PY

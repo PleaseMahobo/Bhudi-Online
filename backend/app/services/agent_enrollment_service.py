@@ -29,7 +29,14 @@ class AgentEnrollmentService:
 
     def create(self, tenant_id: uuid.UUID) -> tuple[str, AgentEnrollment]:
         raw = secrets.token_urlsafe(32)
-        record = AgentEnrollment(tenant_id=tenant_id, token_hash=self._hash(raw), expires_at=None)
+        record = AgentEnrollment(
+            id=uuid.uuid4(),
+            tenant_id=tenant_id,
+            token_hash=self._hash(raw),
+            expires_at=None,
+            revoked=False,
+            created_at=datetime.now(timezone.utc),
+        )
         self.db.add(record)
         self.db.commit()
         self.db.refresh(record)
@@ -87,6 +94,8 @@ class AgentEnrollmentService:
                 status="online",
                 # Visible in portal immediately; heartbeat keeps enabled=True.
                 enabled=True,
+                quarantined=False,
+                revoked=False,
                 registered_at=now,
                 last_seen=now,
                 last_heartbeat=now,
@@ -102,6 +111,8 @@ class AgentEnrollmentService:
             existing.last_seen = now
             existing.last_heartbeat = now
             existing.revoked = False
+            existing.quarantined = False
+            existing.enabled = True
             existing.enrollment_token = agent_token
 
         # Phase 1 canonical RMM mapping: enrollment establishes the
@@ -140,8 +151,18 @@ class AgentEnrollmentService:
             device.version = agent_version
             device.last_seen = now
 
+        # Persist the Device row before binding the runtime identity. This
+        # makes the Device foreign-key target explicit on databases that do
+        # not defer FK checks during a combined Agent/Device flush.
+        self.db.flush()
         existing.device_id = device.id
+        existing.tenant_id = tenant.id
+        existing.enabled = True
+        existing.revoked = False
+        existing.quarantined = False
+        existing.enrollment_token = agent_token
         existing.site_id = device.site_id
+        self.db.flush()
 
         # Seat check: supportable only within paid device_limit
         EntitlementService(self.db).assign_supportable_on_enroll(tenant.id, existing)

@@ -4,18 +4,22 @@ import json, os, secrets, uuid
 from datetime import datetime, timezone
 from pathlib import Path as _Path
 from typing import Any
-from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, Header, HTTPException, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from app.core.access_tiers import require_mfa_for_actions
 from app.database.session import get_db
 from app.models.agent import Agent
 from app.models.device import Device
+from app.models.agent_command import AgentCommand
+from app.core.dependencies import require_tenant_user
 from app.models.user import User
 from app.state import device_state
 from app.services.remote_session_manager import remote_session_manager
 from app.services.agent_dispatcher import AgentDispatcher
 from app.services.agent_enrollment_service import AgentEnrollmentService
+from app.services.agent_auth_service import authenticate_agent, bearer_token
+from app.services.device_access_service import DeviceAccessService
 router = APIRouter(prefix="/runtime")
 _agents: dict[str, dict[str, Any]] = {}
 _commands: dict[str, list[dict[str, Any]]] = {}
@@ -42,7 +46,7 @@ class EnrollRequest(BaseModel):
 class EnrollResponse(BaseModel):
     agent_id: str; agent_token: str; heartbeat_interval: int = 30; poll_interval: int = 5
 class HeartbeatRequest(BaseModel):
-    agent_id: str; agent_token: str; status: str = "online"; cpu_percent: float | None = None; memory_percent: float | None = None; disk_percent: float | None = None; ip_address: str | None = None; hostname: str | None = None; temperature_c: float | None = None; smart_status: str | None = None; smart_details: dict[str, Any] | None = None
+    agent_id: str; agent_token: str | None = None; status: str = "online"; cpu_percent: float | None = None; memory_percent: float | None = None; disk_percent: float | None = None; ip_address: str | None = None; hostname: str | None = None; temperature_c: float | None = None; smart_status: str | None = None; smart_details: dict[str, Any] | None = None
 class CommandCreate(BaseModel):
     command: str; shell: bool = True
 class CommandResult(BaseModel):
@@ -63,10 +67,39 @@ def _translate_command(platform: str | None, command: str) -> str:
         if platform=="linux": return {"install":"sudo apt-get update && sudo apt-get install -y nginx","update":"sudo apt-get update && sudo apt-get install -y nginx","uninstall":"sudo apt-get remove -y nginx"}[action]
         if platform in {"darwin","macos"}: return {"install":"brew update && brew install nginx","update":"brew update && brew upgrade nginx","uninstall":"brew uninstall nginx"}[action]
     return command
-def _require_agent_token(agent_id: str, agent_token: str | None) -> dict[str, Any]:
-    agent=_agents.get(agent_id); stored_token=agent.get("agent_token") if agent else None
-    if not agent or not agent_token or not stored_token or not secrets.compare_digest(agent_token, stored_token): raise HTTPException(status_code=401, detail="Invalid agent credentials")
-    return agent
+def _require_agent_token(
+    agent_id: str,
+    agent_token: str | None,
+    db: Session,
+) -> dict[str, Any]:
+    try:
+        parsed_id = uuid.UUID(agent_id)
+        persistent, _device = authenticate_agent(db, agent_id=parsed_id, token=agent_token)
+    except (ValueError, HTTPException):
+        raise HTTPException(status_code=401, detail="Invalid agent credentials")
+    runtime = _agents.get(agent_id)
+    if runtime is None:
+        runtime = {
+            "agent_id": agent_id,
+            "agent_token": agent_token,
+            "tenant_id": str(persistent.tenant_id),
+            "hostname": persistent.hostname,
+            "status": persistent.status,
+        }
+        _agents[agent_id] = runtime
+    return runtime
+
+
+
+def _require_command_agent(agent_id: uuid.UUID, command_id: uuid.UUID, db: Session) -> AgentCommand:
+    command = db.query(AgentCommand).filter(
+        AgentCommand.id == command_id,
+        AgentCommand.agent_id == agent_id,
+    ).one_or_none()
+    if command is None:
+        raise HTTPException(status_code=404, detail="Command not found")
+    return command
+
 def _sync_enterprise_agent(agent: dict[str, Any], db: Session) -> None:
     try:
         agent_id = uuid.UUID(str(agent["agent_id"]))
@@ -149,16 +182,21 @@ def _sync_enterprise_agent(agent: dict[str, Any], db: Session) -> None:
 
 @router.post("/enroll", response_model=EnrollResponse)
 def enroll(req: EnrollRequest, db: Session=Depends(get_db)):
-    tenant_id=None
-    if req.enrollment_secret:
-        persistent, token, tenant_id=AgentEnrollmentService(db).enroll_agent(enrollment_secret=req.enrollment_secret, hostname=req.hostname, agent_version=req.agent_version, platform=req.platform, machine_guid=req.machine_guid); agent_id=str(persistent.id)
-    else: agent_id=str(uuid.uuid4()); token=str(uuid.uuid4())
+    if not req.enrollment_secret:
+        raise HTTPException(status_code=401, detail="Tenant enrollment credential required")
+    persistent, token, tenant_id = AgentEnrollmentService(db).enroll_agent(
+        enrollment_secret=req.enrollment_secret,
+        hostname=req.hostname,
+        agent_version=req.agent_version,
+        platform=req.platform,
+        machine_guid=req.machine_guid,
+    )
+    agent_id = str(persistent.id)
     _agents[agent_id]={"agent_id":agent_id,"agent_token":token,"hostname":req.hostname,"agent_version":req.agent_version,"platform":req.platform,"platform_metadata":_platform_metadata(req.platform),"tenant_id":str(tenant_id) if tenant_id else None,"status":"online","registered_at":datetime.now(timezone.utc).isoformat(),"last_seen":datetime.now(timezone.utc).isoformat(),"cpu_percent":None,"memory_percent":None,"disk_percent":None,"ip_address":None,"temperature_c":None,"smart_status":None,"smart_details":None,"health_score":100,"commands_completed":0,"commands_failed":0}
     _commands[agent_id]=[]; device_state.register_device(agent_id); device_state.devices[agent_id]["hostname"]=req.hostname; device_state.devices[agent_id]["tenant_id"]=str(tenant_id) if tenant_id else None
-    if not req.enrollment_secret: _sync_enterprise_agent(_agents[agent_id], db)
     _persist_agents(); return EnrollResponse(agent_id=agent_id, agent_token=token)
 @router.post("/heartbeat")
-def heartbeat(req: HeartbeatRequest, db: Session=Depends(get_db)):
+def heartbeat(req: HeartbeatRequest, authorization: str | None = Header(default=None), db: Session=Depends(get_db)):
     """Accept a heartbeat without running heavyweight DB work inline.
 
     Heartbeats are high-frequency and can overlap while an agent retries.  The
@@ -169,7 +207,7 @@ def heartbeat(req: HeartbeatRequest, db: Session=Depends(get_db)):
     and persist only the canonical agent/device projection in one short
     transaction.
     """
-    agent=_require_agent_token(req.agent_id, req.agent_token)
+    agent=_require_agent_token(req.agent_id, bearer_token(authorization) or req.agent_token, db)
     agent["status"]=req.status
     agent["last_seen"]=datetime.now(timezone.utc).isoformat()
     for field in ("cpu_percent","memory_percent","disk_percent","ip_address","hostname","temperature_c","smart_status"):
@@ -191,79 +229,373 @@ def heartbeat(req: HeartbeatRequest, db: Session=Depends(get_db)):
     pending=sum(1 for c in _commands.get(req.agent_id,[]) if c.get("status") in ("pending","dispatched"))
     _persist_agents()
     return {"ok":True,"pending_commands":pending,"heartbeat_interval":30,"cpu_percent":agent.get("cpu_percent"),"memory_percent":agent.get("memory_percent"),"disk_percent":agent.get("disk_percent"),"temperature_c":agent.get("temperature_c"),"smart_status":agent.get("smart_status"),"health_score":agent.get("health_score"),"health_grade":None,"alerts_raised":0}
+def _authorize_runtime_agent(agent_id: str, user: User, db: Session) -> tuple[Device, Agent]:
+    if user.tenant_id is None:
+        raise HTTPException(status_code=403, detail="Tenant association required")
+    try:
+        return DeviceAccessService(db).get_device_for_agent(
+            agent_id=uuid.UUID(agent_id),
+            tenant_id=user.tenant_id,
+        )
+    except ValueError:
+        raise HTTPException(status_code=404, detail="Device agent unavailable")
+
+
 @router.get("/agents")
-def list_runtime_agents(): return {"agents":list(_agents.values()),"count":len(_agents)}
+def list_runtime_agents(
+    _user: User = Depends(require_tenant_user),
+    db: Session = Depends(get_db),
+):
+    rows = (
+        db.query(Agent)
+        .join(Device, Device.id == Agent.device_id)
+        .filter(Device.tenant_id == _user.tenant_id)
+        .all()
+    )
+    agents = []
+    for row in rows:
+        runtime = _agents.get(str(row.id))
+        if runtime is not None:
+            agents.append(runtime)
+        else:
+            agents.append({
+                "agent_id": str(row.id),
+                "hostname": row.hostname,
+                "agent_version": row.agent_version,
+                "platform": row.platform,
+                "tenant_id": str(row.tenant_id) if row.tenant_id else None,
+                "status": row.status,
+                "last_seen": row.last_seen.isoformat() if row.last_seen else None,
+            })
+    return {"agents": agents, "count": len(agents)}
+
+
 @router.get("/agents/{agent_id}")
-def agent_details(agent_id:str):
-    agent=_agents.get(agent_id)
-    if not agent: raise HTTPException(status_code=404,detail="Agent not found")
-    return agent
+def agent_details(
+    agent_id: str,
+    _user: User = Depends(require_tenant_user),
+    db: Session = Depends(get_db),
+):
+    _device, persistent = _authorize_runtime_agent(agent_id, _user, db)
+    return _agents.get(agent_id) or {
+        "agent_id": str(persistent.id),
+        "hostname": persistent.hostname,
+        "agent_version": persistent.agent_version,
+        "platform": persistent.platform,
+        "tenant_id": str(persistent.tenant_id),
+        "status": persistent.status,
+        "last_seen": persistent.last_seen.isoformat() if persistent.last_seen else None,
+    }
+
+
 @router.get("/agents/{agent_id}/platform")
-def agent_platform(agent_id:str):
-    agent=_agents.get(agent_id)
-    if not agent: raise HTTPException(status_code=404,detail="Agent not found")
-    return {"agent_id":agent_id,"platform":agent.get("platform"),**_platform_metadata(agent.get("platform"))}
+def agent_platform(
+    agent_id: str,
+    _user: User = Depends(require_tenant_user),
+    db: Session = Depends(get_db),
+):
+    _device, persistent = _authorize_runtime_agent(agent_id, _user, db)
+    runtime = _agents.get(agent_id) or {}
+    platform = runtime.get("platform") or persistent.platform
+    return {"agent_id": agent_id, "platform": platform, **_platform_metadata(platform)}
+
+
 @router.post("/agents/{agent_id}/commands")
-def create_command(agent_id:str, body:CommandCreate, _user:User=Depends(require_mfa_for_actions)):
-    agent=_agents.get(agent_id)
-    if not agent: raise HTTPException(status_code=404,detail="Agent not found")
-    command_id=str(uuid.uuid4()); profile=_platform_metadata(agent.get("platform")); cmd={"id":command_id,"command_id":command_id,"agent_id":agent_id,"command":body.command,"shell":body.shell,"status":"pending","retry_count":0,"execution_profile":{**profile,"platform":agent.get("platform"),"translated_command":_translate_command(agent.get("platform"),body.command)},"created_at":datetime.now(timezone.utc).isoformat()}; _commands.setdefault(agent_id,[]).append(cmd); _persist_agents(); return cmd
+def create_command(
+    agent_id: str,
+    body: CommandCreate,
+    _user: User = Depends(require_mfa_for_actions),
+    db: Session = Depends(get_db),
+):
+    if _user.tenant_id is None:
+        raise HTTPException(status_code=403, detail="Tenant association required")
+    _device, agent = _authorize_runtime_agent(agent_id, _user, db)
+    command = AgentDispatcher(db).queue_command(
+        agent_id=agent.id,
+        tenant_id=_user.tenant_id,
+        requested_by=_user.id,
+        command_type="shell",
+        payload={"command": body.command, "shell": body.shell, "device_id": str(_device.id)},
+        priority=50,
+    )
+    return {
+        "id": str(command.id),
+        "command_id": str(command.id),
+        "agent_id": str(command.agent_id),
+        "command": body.command,
+        "shell": body.shell,
+        "status": command.status,
+        "created_at": command.queued_at,
+    }
+
+
 @router.get("/agents/{agent_id}/commands")
-def command_history(agent_id:str):
-    if agent_id not in _agents: raise HTTPException(status_code=404,detail="Agent not found")
-    return {"commands":list(reversed(_commands.get(agent_id,[])))}
+def command_history(
+    agent_id: str,
+    _user: User = Depends(require_tenant_user),
+    db: Session = Depends(get_db),
+):
+    _authorize_runtime_agent(agent_id, _user, db)
+    commands = (
+        db.query(AgentCommand)
+        .filter(AgentCommand.agent_id == uuid.UUID(agent_id))
+        .order_by(AgentCommand.queued_at.desc())
+        .limit(200)
+        .all()
+    )
+    return {"commands": [
+        {
+            "id": str(command.id),
+            "command_id": str(command.id),
+            "agent_id": str(command.agent_id),
+            "command_type": command.command_type,
+            "payload": command.payload,
+            "status": command.status,
+            "priority": command.priority,
+            "created_at": command.queued_at.isoformat() if command.queued_at else None,
+            "completed_at": command.completed_at.isoformat() if command.completed_at else None,
+            "result": command.result,
+        }
+        for command in commands
+    ]}
+
+
 @router.get("/agents/{agent_id}/commands/pending")
-def pending_commands(agent_id:str, agent_token:str|None=None, db:Session=Depends(get_db)):
-    _require_agent_token(agent_id,agent_token); commands=[]
-    try:
-        dispatcher=AgentDispatcher(db); persistent=dispatcher.get_pending_commands(uuid.UUID(agent_id))
-        for command in persistent:
-            commands.append({"id":str(command.id),"command_id":str(command.id),"command":"","shell":False,"command_type":command.command_type,"payload":command.payload if isinstance(command.payload,dict) else {},"status":command.status,"priority":command.priority,"timeout_seconds":command.timeout_seconds}); dispatcher.mark_sent(command.id)
-    except Exception as exc: db.rollback(); print(f"[runtime] persistent command poll skipped: {exc}")
-    for command in [c for c in _commands.get(agent_id,[]) if c.get("status")=="pending"]: command["status"]="dispatched"; commands.append(command)
-    _persist_agents(); return {"commands":commands}
+def pending_commands(
+    agent_id: str,
+    agent_token: str | None = None,
+    authorization: str | None = Header(default=None),
+    db: Session = Depends(get_db),
+):
+    _require_agent_token(agent_id, bearer_token(authorization) or agent_token, db)
+    commands = []
+    dispatcher = AgentDispatcher(db)
+    persistent = dispatcher.get_pending_commands(uuid.UUID(agent_id))
+    for command in persistent:
+        commands.append({
+            "id": str(command.id),
+            "command_id": str(command.id),
+            "command": "",
+            "shell": False,
+            "command_type": command.command_type,
+            "payload": command.payload if isinstance(command.payload, dict) else {},
+            "status": command.status,
+            "priority": command.priority,
+            "timeout_seconds": command.timeout_seconds,
+        })
+    return {"commands": commands}
+
+
 @router.get("/agents/{agent_id}/commands/{command_id}")
-def command_details(agent_id:str,command_id:str):
-    for command in _commands.get(agent_id,[]):
-        if command.get("id")==command_id or command.get("command_id")==command_id: return command
-    raise HTTPException(status_code=404,detail="Command not found")
-@router.post("/agents/{agent_id}/commands/{command_id}/ack")
-def acknowledge_command(agent_id:str,command_id:str,body:CommandAck,agent_token:str|None=None):
-    _require_agent_token(agent_id,agent_token)
-    for command in _commands.get(agent_id,[]):
-        if command.get("id")==command_id:
-            command["status"]=body.status; command["acknowledged_at"]=datetime.now(timezone.utc).isoformat(); _persist_agents(); return {"acknowledged":True,"command":command}
-    raise HTTPException(status_code=404,detail="Command not found")
-@router.post("/agents/{agent_id}/commands/{command_id}/result")
-def command_result(agent_id:str,command_id:str,body:CommandResult,agent_token:str|None=None,db:Session=Depends(get_db)):
-    agent=_require_agent_token(agent_id,agent_token)
-    for command in _commands.get(agent_id,[]):
-        if command.get("id")==command_id or command.get("command_id")==command_id:
-            command["exit_code"]=body.exit_code; command["stdout"]=body.stdout; command["stderr"]=body.stderr
-            if body.exit_code==0: command["status"]="completed"; agent["commands_completed"]=int(agent.get("commands_completed") or 0)+1
-            else: command["status"]="pending"; command["retry_count"]=int(command.get("retry_count") or 0)+1; agent["commands_failed"]=int(agent.get("commands_failed") or 0)+1
-            _persist_agents(); return {"ok":True,"command":command}
+def command_details(
+    agent_id: str,
+    command_id: str,
+    _user: User = Depends(require_tenant_user),
+    db: Session = Depends(get_db),
+):
+    _authorize_runtime_agent(agent_id, _user, db)
     try:
-        dispatcher=AgentDispatcher(db); command=dispatcher.mark_completed(uuid.UUID(command_id),{"exit_code":body.exit_code,"stdout":body.stdout,"stderr":body.stderr}); key="commands_completed" if body.exit_code==0 else "commands_failed"; agent[key]=int(agent.get(key) or 0)+1; _persist_agents(); return {"ok":True,"command_id":str(command.id),"status":command.status}
-    except Exception: db.rollback(); raise HTTPException(status_code=404,detail="Command not found")
+        command = db.query(AgentCommand).filter(
+            AgentCommand.id == uuid.UUID(command_id),
+            AgentCommand.agent_id == uuid.UUID(agent_id),
+        ).one_or_none()
+    except ValueError:
+        command = None
+    if command is None:
+        raise HTTPException(status_code=404, detail="Command not found")
+    return {
+        "id": str(command.id),
+        "command_id": str(command.id),
+        "agent_id": str(command.agent_id),
+        "command_type": command.command_type,
+        "payload": command.payload,
+        "status": command.status,
+        "result": command.result,
+        "stdout": command.stdout,
+        "stderr": command.stderr,
+        "exit_code": command.exit_code,
+    }
+
+
+@router.post("/agents/{agent_id}/commands/{command_id}/ack")
+def acknowledge_command(
+    agent_id: str,
+    command_id: str,
+    body: CommandAck,
+    agent_token: str | None = None,
+    authorization: str | None = Header(default=None),
+    db: Session = Depends(get_db),
+):
+    _require_agent_token(agent_id, bearer_token(authorization) or agent_token, db)
+    _require_command_agent(uuid.UUID(agent_id), uuid.UUID(command_id), db)
+    command = AgentDispatcher(db).mark_running(uuid.UUID(command_id))
+    return {"acknowledged": True, "status": command.status}
+
+
+@router.post("/agents/{agent_id}/commands/{command_id}/result")
+def command_result(
+    agent_id: str,
+    command_id: str,
+    body: CommandResult,
+    agent_token: str | None = None,
+    authorization: str | None = Header(default=None),
+    db: Session = Depends(get_db),
+):
+    credential = bearer_token(authorization) or agent_token
+    agent = _require_agent_token(agent_id, credential, db)
+    _require_command_agent(uuid.UUID(agent_id), uuid.UUID(command_id), db)
+    command_row = db.get(AgentCommand, uuid.UUID(command_id))
+    command_payload = command_row.payload if command_row and isinstance(command_row.payload, dict) else {}
+    dispatcher = AgentDispatcher(db)
+    if body.exit_code == 0:
+        command = dispatcher.mark_completed(
+            uuid.UUID(command_id),
+            {"exit_code": body.exit_code, "stdout": body.stdout, "stderr": body.stderr},
+        )
+        key = "commands_completed"
+    else:
+        command = dispatcher.mark_failed(
+            uuid.UUID(command_id),
+            body.stderr or f"Command exited with code {body.exit_code}",
+        )
+        key = "commands_failed"
+    agent[key] = int(agent.get(key) or 0) + 1
+    _persist_agents()
+
+    deployment_job_id = command_payload.get("job_id")
+    deployment_target_id = command_payload.get("target_id")
+    if deployment_job_id and deployment_target_id:
+        try:
+            from app.models.software_deployment import DeploymentJob, DeploymentTarget
+            from app.schemas.software_deployment import TargetReportRequest
+            from app.services.software_deployment_service import SoftwareDeploymentService
+
+            _agent, device = authenticate_agent(
+                db,
+                agent_id=uuid.UUID(agent_id),
+                token=credential,
+            )
+            target = (
+                db.query(DeploymentTarget)
+                .join(DeploymentJob, DeploymentJob.id == DeploymentTarget.job_id)
+                .filter(
+                    DeploymentTarget.id == uuid.UUID(str(deployment_target_id)),
+                    DeploymentTarget.job_id == uuid.UUID(str(deployment_job_id)),
+                    DeploymentTarget.agent_id == _agent.id,
+                    DeploymentTarget.device_id == device.id,
+                    DeploymentJob.tenant_id == device.tenant_id,
+                )
+                .one_or_none()
+            )
+            if target is not None:
+                package_data = command_payload.get("package") if isinstance(command_payload.get("package"), dict) else {}
+                SoftwareDeploymentService(db).report_target(
+                    uuid.UUID(str(deployment_job_id)),
+                    uuid.UUID(str(deployment_target_id)),
+                    TargetReportRequest(
+                        status="success" if body.exit_code == 0 else "failed",
+                        exit_code=body.exit_code,
+                        stdout=body.stdout,
+                        stderr=body.stderr,
+                        error_message=body.stderr if body.exit_code != 0 else None,
+                        reboot_required=bool(package_data.get("requires_reboot")),
+                    ),
+                )
+        except Exception as exc:
+            print(f"[agent-runtime] deployment result synchronization failed: {exc}")
+
+    script_task_id = command_payload.get("script_task_id")
+    if script_task_id:
+        try:
+            from app.api.v1.endpoints.automation import TaskStateUpdate, update_task_state
+
+            update_task_state(
+                task_id=uuid.UUID(str(script_task_id)),
+                payload=TaskStateUpdate(
+                    status="succeeded" if body.exit_code == 0 else "failed",
+                    exit_code=body.exit_code,
+                    output=body.stdout,
+                    error_output=body.stderr,
+                    completed=True,
+                ),
+                agent_id=uuid.UUID(agent_id),
+                authorization=f"Bearer {credential}",
+                db=db,
+            )
+        except Exception as exc:
+            print(f"[agent-runtime] ScriptTask result synchronization failed: {exc}")
+
+    return {"ok": True, "command_id": str(command.id), "status": command.status}
+
+
 @router.websocket("/agents/{agent_id}/stream")
-async def agent_stream(websocket:WebSocket,agent_id:str,agent_token:str|None=None):
-    agent=_agents.get(agent_id); stored_token=agent.get("agent_token") if agent else None
-    if not agent or not agent_token or not stored_token or not secrets.compare_digest(agent_token,stored_token): await websocket.close(code=4401); return
+async def agent_stream(
+    websocket: WebSocket,
+    agent_id: str,
+    db: Session = Depends(get_db),
+):
+    # Agent credentials are accepted only in the Authorization header; query
+    # strings are routinely retained by proxies and access logs.
+    token = bearer_token(websocket.headers.get("authorization"))
+    try:
+        _require_agent_token(agent_id, token, db)
+    except HTTPException:
+        await websocket.close(code=4401)
+        return
     await websocket.accept()
     try:
-        await websocket.send_json({"event":"connected","agent_id":agent_id})
+        await websocket.send_json({"event": "connected", "agent_id": agent_id})
         while True:
-            message=await websocket.receive_text()
-            if message.lower() in {"ping","heartbeat"}: await websocket.send_json({"event":"pong","agent_id":agent_id})
-    except WebSocketDisconnect: return
+            message = await websocket.receive_text()
+            if message.lower() in {"ping", "heartbeat"}:
+                await websocket.send_json({"event": "pong", "agent_id": agent_id})
+    except WebSocketDisconnect:
+        return
+
+
 @router.post("/remote/desktop")
-def remote_desktop(body:RemoteDesktopBody,_user:User=Depends(require_mfa_for_actions)):
-    agent=_agents.get(body.agent_id)
-    if not agent: raise HTTPException(status_code=404,detail="Agent not found")
-    session=remote_session_manager.create_session(agent_id=body.agent_id,session_type="desktop",metadata=body.model_dump()); return {"session_id":session.session_id,"session_type":"desktop","stream_path":f"/api/v1/remote-access/sessions/{session.session_id}/dashboard","status":session.status}
+def remote_desktop(
+    body: RemoteDesktopBody,
+    _user: User = Depends(require_mfa_for_actions),
+    db: Session = Depends(get_db),
+):
+    if _user.tenant_id is None:
+        raise HTTPException(status_code=403, detail="Tenant association required")
+    DeviceAccessService(db).get_device_for_agent(
+        agent_id=uuid.UUID(body.agent_id),
+        tenant_id=_user.tenant_id,
+    )
+    metadata = {**body.model_dump(), "tenant_id": str(_user.tenant_id)}
+    session = remote_session_manager.create_session(
+        agent_id=body.agent_id, session_type="desktop", metadata=metadata
+    )
+    return {
+        "session_id": session.session_id,
+        "session_type": "desktop",
+        "stream_path": f"/api/v1/remote-access/sessions/{session.session_id}/dashboard",
+        "status": session.status,
+    }
+
+
 @router.post("/remote/terminal")
-def remote_terminal(body:RemoteTerminalBody,_user:User=Depends(require_mfa_for_actions)):
-    agent=_agents.get(body.agent_id)
-    if not agent: raise HTTPException(status_code=404,detail="Agent not found")
-    session=remote_session_manager.create_session(agent_id=body.agent_id,session_type="terminal",metadata=body.model_dump()); return {"session_id":session.session_id,"session_type":"terminal","stream_path":f"/api/v1/remote-access/sessions/{session.session_id}/dashboard","status":session.status}
+def remote_terminal(
+    body: RemoteTerminalBody,
+    _user: User = Depends(require_mfa_for_actions),
+    db: Session = Depends(get_db),
+):
+    if _user.tenant_id is None:
+        raise HTTPException(status_code=403, detail="Tenant association required")
+    DeviceAccessService(db).get_device_for_agent(
+        agent_id=uuid.UUID(body.agent_id),
+        tenant_id=_user.tenant_id,
+    )
+    metadata = {**body.model_dump(), "tenant_id": str(_user.tenant_id)}
+    session = remote_session_manager.create_session(
+        agent_id=body.agent_id, session_type="terminal", metadata=metadata
+    )
+    return {
+        "session_id": session.session_id,
+        "session_type": "terminal",
+        "stream_path": f"/api/v1/remote-access/sessions/{session.session_id}/dashboard",
+        "status": session.status,
+    }

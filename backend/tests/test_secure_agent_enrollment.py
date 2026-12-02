@@ -58,7 +58,7 @@ def test_secure_enrollment_runs_credential_tenant_machine_agent_commit():
 
     assert db.get.call_args_list == [call(Tenant, tenant_id), call(Device, row.id)]
     assert db.scalar.call_count == 3
-    db.flush.assert_called_once_with()
+    assert db.flush.call_count == 3
     db.commit.assert_called_once_with()
     assert db.method_calls.index(call.flush()) < db.method_calls.index(call.commit())
 
