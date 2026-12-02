@@ -34,8 +34,8 @@ def _client():
     bootstrap._bootstrap_metadata_for_engine().create_all(bind=engine)
 
     db = factory()
-    tenant = Tenant(name="Assignment Tenant", created_at=datetime.now(timezone.utc))
-    other_tenant = Tenant(name="Other Tenant", created_at=datetime.now(timezone.utc))
+    tenant = Tenant(id=uuid.uuid4(), name="Assignment Tenant", created_at=datetime.now(timezone.utc))
+    other_tenant = Tenant(id=uuid.uuid4(), name="Other Tenant", created_at=datetime.now(timezone.utc))
     db.add_all([tenant, other_tenant])
     db.flush()
     organization = Organization(
