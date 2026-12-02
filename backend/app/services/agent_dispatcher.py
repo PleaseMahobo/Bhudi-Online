@@ -46,13 +46,17 @@ class AgentDispatcher:
     ) -> AgentCommand:
 
         if tenant_id is not None:
-            device, agent = self.device_access.get_device_for_agent(agent_id=agent_id, tenant_id=tenant_id)
-            payload = {**(payload or {}), "device_id": str(device.id)}
+            device, agent = self.device_access.get_device_for_agent(
+                agent_id=agent_id,
+                tenant_id=tenant_id,
+            )
         else:
-            agent = self.agent_repo.get(agent_id)
-
-        if agent is None:
-            raise ValueError("Agent not found.")
+            # Background workers are still required to resolve through the
+            # canonical Device row; Agent-only dispatch is prohibited.
+            device, agent = self.device_access.get_device_for_agent_system(
+                agent_id=agent_id,
+            )
+        payload = {**(payload or {}), "device_id": str(device.id)}
 
         if not agent.enabled:
             raise ValueError("Agent disabled.")
