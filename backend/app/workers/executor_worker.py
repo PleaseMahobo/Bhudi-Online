@@ -9,6 +9,8 @@ from sqlalchemy.orm import Session
 from app.database.session import SessionLocal
 from app.models.agent_command import CommandStatus
 from app.models.agent_command import AgentCommand
+from app.models.agent import Agent
+from app.models.device import Device
 from app.models.agent_command import AgentCommand
 
 
@@ -135,9 +137,20 @@ class ExecutorWorker:
 
     def _retry_candidates(self, db: Session):
 
+        # Automatic retries are restricted to read-only/idempotent checks.
+        # Side-effectful scripts, installs and remote-control operations must
+        # be explicitly reissued after review to avoid duplicate execution.
+        safe_retry_types = {"inventory", "patch_scan", "monitoring.check"}
         return (
             db.query(AgentCommand)
+            .join(Agent, Agent.id == AgentCommand.agent_id)
+            .join(Device, Device.id == Agent.device_id)
             .filter(
+                Device.tenant_id == Agent.tenant_id,
+                Agent.enabled.is_(True),
+                Agent.revoked.is_(False),
+                Agent.quarantined.is_(False),
+                AgentCommand.command_type.in_(safe_retry_types),
                 AgentCommand.status == CommandStatus.FAILED.value,
                 AgentCommand.retry_count < AgentCommand.max_retries,
             )
