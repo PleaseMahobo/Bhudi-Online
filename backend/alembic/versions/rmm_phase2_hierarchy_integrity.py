@@ -26,8 +26,15 @@ def upgrade() -> None:
     # Refuse to install constraints over inconsistent historical data. This
     # forces a reviewed reconciliation instead of silently moving ownership.
     op.execute("""
-        DO $$
+        DO $
         BEGIN
+          IF EXISTS (
+            SELECT 1 FROM sites s
+            LEFT JOIN organizations o ON o.id = s.organization_id
+            WHERE o.id IS NULL OR o.tenant_id IS DISTINCT FROM s.tenant_id
+          ) THEN
+            RAISE EXCEPTION 'RMM hierarchy preflight failed: Site organization tenant mismatch';
+          END IF;
           IF EXISTS (
             SELECT 1 FROM devices d
             LEFT JOIN organizations o ON o.id = d.organization_id
@@ -52,6 +59,11 @@ def upgrade() -> None:
         $$;
     """)
 
+    op.create_foreign_key(
+        "fk_sites_org_tenant_consistent",
+        "sites", "organizations",
+        ["organization_id", "tenant_id"], ["id", "tenant_id"],
+    )
     op.create_foreign_key(
         "fk_devices_org_tenant_consistent",
         "devices", "organizations",
@@ -80,5 +92,6 @@ def downgrade() -> None:
     op.drop_constraint("ck_devices_org_requires_tenant", "devices", type_="check")
     op.drop_constraint("fk_devices_site_org_tenant_consistent", "devices", type_="foreignkey")
     op.drop_constraint("fk_devices_org_tenant_consistent", "devices", type_="foreignkey")
+    op.drop_constraint("fk_sites_org_tenant_consistent", "sites", type_="foreignkey")
     op.drop_constraint("uq_sites_id_org_tenant", "sites", type_="unique")
     op.drop_constraint("uq_organizations_id_tenant_id", "organizations", type_="unique")
