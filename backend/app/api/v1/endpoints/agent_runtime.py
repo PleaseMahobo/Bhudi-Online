@@ -4,7 +4,7 @@ import json, os, secrets, uuid
 from datetime import datetime, timezone
 from pathlib import Path as _Path
 from typing import Any
-from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, Header, HTTPException, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from app.core.access_tiers import require_mfa_for_actions
@@ -16,6 +16,7 @@ from app.state import device_state
 from app.services.remote_session_manager import remote_session_manager
 from app.services.agent_dispatcher import AgentDispatcher
 from app.services.agent_enrollment_service import AgentEnrollmentService
+from app.services.agent_auth_service import authenticate_agent, bearer_token
 router = APIRouter(prefix="/runtime")
 _agents: dict[str, dict[str, Any]] = {}
 _commands: dict[str, list[dict[str, Any]]] = {}
@@ -63,10 +64,29 @@ def _translate_command(platform: str | None, command: str) -> str:
         if platform=="linux": return {"install":"sudo apt-get update && sudo apt-get install -y nginx","update":"sudo apt-get update && sudo apt-get install -y nginx","uninstall":"sudo apt-get remove -y nginx"}[action]
         if platform in {"darwin","macos"}: return {"install":"brew update && brew install nginx","update":"brew update && brew upgrade nginx","uninstall":"brew uninstall nginx"}[action]
     return command
-def _require_agent_token(agent_id: str, agent_token: str | None) -> dict[str, Any]:
-    agent=_agents.get(agent_id); stored_token=agent.get("agent_token") if agent else None
-    if not agent or not agent_token or not stored_token or not secrets.compare_digest(agent_token, stored_token): raise HTTPException(status_code=401, detail="Invalid agent credentials")
-    return agent
+def _require_agent_token(
+    agent_id: str,
+    agent_token: str | None,
+    db: Session,
+) -> dict[str, Any]:
+    try:
+        parsed_id = uuid.UUID(agent_id)
+        persistent, _device = authenticate_agent(db, agent_id=parsed_id, token=agent_token)
+    except (ValueError, HTTPException):
+        raise HTTPException(status_code=401, detail="Invalid agent credentials")
+    runtime = _agents.get(agent_id)
+    if runtime is None:
+        runtime = {
+            "agent_id": agent_id,
+            "agent_token": agent_token,
+            "tenant_id": str(persistent.tenant_id),
+            "hostname": persistent.hostname,
+            "status": persistent.status,
+        }
+        _agents[agent_id] = runtime
+    return runtime
+
+
 def _sync_enterprise_agent(agent: dict[str, Any], db: Session) -> None:
     try:
         agent_id = uuid.UUID(str(agent["agent_id"]))
@@ -158,7 +178,7 @@ def enroll(req: EnrollRequest, db: Session=Depends(get_db)):
     if not req.enrollment_secret: _sync_enterprise_agent(_agents[agent_id], db)
     _persist_agents(); return EnrollResponse(agent_id=agent_id, agent_token=token)
 @router.post("/heartbeat")
-def heartbeat(req: HeartbeatRequest, db: Session=Depends(get_db)):
+def heartbeat(req: HeartbeatRequest, authorization: str | None = Header(default=None), db: Session=Depends(get_db)):
     """Accept a heartbeat without running heavyweight DB work inline.
 
     Heartbeats are high-frequency and can overlap while an agent retries.  The
@@ -169,7 +189,7 @@ def heartbeat(req: HeartbeatRequest, db: Session=Depends(get_db)):
     and persist only the canonical agent/device projection in one short
     transaction.
     """
-    agent=_require_agent_token(req.agent_id, req.agent_token)
+    agent=_require_agent_token(req.agent_id, bearer_token(authorization) or req.agent_token, db)
     agent["status"]=req.status
     agent["last_seen"]=datetime.now(timezone.utc).isoformat()
     for field in ("cpu_percent","memory_percent","disk_percent","ip_address","hostname","temperature_c","smart_status"):
@@ -213,8 +233,8 @@ def command_history(agent_id:str):
     if agent_id not in _agents: raise HTTPException(status_code=404,detail="Agent not found")
     return {"commands":list(reversed(_commands.get(agent_id,[])))}
 @router.get("/agents/{agent_id}/commands/pending")
-def pending_commands(agent_id:str, agent_token:str|None=None, db:Session=Depends(get_db)):
-    _require_agent_token(agent_id,agent_token); commands=[]
+def pending_commands(agent_id:str, agent_token:str|None=None, authorization:str|None=Header(default=None), db:Session=Depends(get_db)):
+    _require_agent_token(agent_id,bearer_token(authorization) or agent_token,db); commands=[]
     try:
         dispatcher=AgentDispatcher(db); persistent=dispatcher.get_pending_commands(uuid.UUID(agent_id))
         for command in persistent:
@@ -228,15 +248,15 @@ def command_details(agent_id:str,command_id:str):
         if command.get("id")==command_id or command.get("command_id")==command_id: return command
     raise HTTPException(status_code=404,detail="Command not found")
 @router.post("/agents/{agent_id}/commands/{command_id}/ack")
-def acknowledge_command(agent_id:str,command_id:str,body:CommandAck,agent_token:str|None=None):
-    _require_agent_token(agent_id,agent_token)
+def acknowledge_command(agent_id:str,command_id:str,body:CommandAck,agent_token:str|None=None,authorization:str|None=Header(default=None),db:Session=Depends(get_db)):
+    _require_agent_token(agent_id,bearer_token(authorization) or agent_token,db)
     for command in _commands.get(agent_id,[]):
         if command.get("id")==command_id:
             command["status"]=body.status; command["acknowledged_at"]=datetime.now(timezone.utc).isoformat(); _persist_agents(); return {"acknowledged":True,"command":command}
     raise HTTPException(status_code=404,detail="Command not found")
 @router.post("/agents/{agent_id}/commands/{command_id}/result")
-def command_result(agent_id:str,command_id:str,body:CommandResult,agent_token:str|None=None,db:Session=Depends(get_db)):
-    agent=_require_agent_token(agent_id,agent_token)
+def command_result(agent_id:str,command_id:str,body:CommandResult,agent_token:str|None=None,authorization:str|None=Header(default=None),db:Session=Depends(get_db)):
+    agent=_require_agent_token(agent_id,bearer_token(authorization) or agent_token,db)
     for command in _commands.get(agent_id,[]):
         if command.get("id")==command_id or command.get("command_id")==command_id:
             command["exit_code"]=body.exit_code; command["stdout"]=body.stdout; command["stderr"]=body.stderr
