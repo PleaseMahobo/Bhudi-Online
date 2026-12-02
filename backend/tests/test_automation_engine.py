@@ -99,7 +99,7 @@ def _test_app(*, device_id: uuid.UUID, incident: bool = False):
 
 
 def test_automation_run_creates_script_task_and_log() -> None:
-    device_id = uuid.UUID("00000000-0000-0000-0000-000000000001")
+    device_id = uuid.uuid4()
     client, _agent_id = _test_app(device_id=device_id)
     response = client.post(
         "/automation/automation/run",
@@ -141,7 +141,7 @@ def test_automation_run_creates_script_task_and_log() -> None:
 
 
 def test_incident_run_updates_response_action_state() -> None:
-    device_id = uuid.UUID("00000000-0000-0000-0000-000000000002")
+    device_id = uuid.uuid4()
     client, agent_id = _test_app(device_id=device_id, incident=True)
     create_response = client.post(
         "/automation/automation/run",
