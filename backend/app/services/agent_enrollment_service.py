@@ -151,8 +151,18 @@ class AgentEnrollmentService:
             device.version = agent_version
             device.last_seen = now
 
+        # Persist the Device row before binding the runtime identity. This
+        # makes the Device foreign-key target explicit on databases that do
+        # not defer FK checks during a combined Agent/Device flush.
+        self.db.flush()
         existing.device_id = device.id
+        existing.tenant_id = tenant.id
+        existing.enabled = True
+        existing.revoked = False
+        existing.quarantined = False
+        existing.enrollment_token = agent_token
         existing.site_id = device.site_id
+        self.db.flush()
 
         # Seat check: supportable only within paid device_limit
         EntitlementService(self.db).assign_supportable_on_enroll(tenant.id, existing)
