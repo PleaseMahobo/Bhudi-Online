@@ -67,6 +67,7 @@ class AgentDispatcher:
             command_type=command_type,
             payload=payload or {},
             priority=priority,
+            queued_at=datetime.now(timezone.utc),
             issued_by=requested_by,
             timeout_seconds=timeout_seconds or agent.command_timeout,
             requires_reboot=requires_reboot,
