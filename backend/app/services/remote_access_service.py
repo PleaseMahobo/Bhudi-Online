@@ -171,6 +171,7 @@ class RemoteAccessService:
             priority=priority,
             timeout_seconds=timeout_seconds,
             requires_reboot=requires_reboot,
+            tenant_id=tenant_id,
         )
 
     def get_operation(self, command_id: uuid.UUID, tenant_id: uuid.UUID) -> AgentCommand | None:
