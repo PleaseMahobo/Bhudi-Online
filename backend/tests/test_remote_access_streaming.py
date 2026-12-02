@@ -45,7 +45,6 @@ def _build_client() -> TestClient:
         id=uuid.UUID(TEST_AGENT_ID),
         tenant_id=tenant_id,
         hostname="stream-agent-01",
-        platform="windows",
         status="online",
         created_at=now,
         last_seen=now,
