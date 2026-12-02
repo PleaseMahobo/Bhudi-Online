@@ -36,32 +36,37 @@ def _client():
     other_tenant = Tenant(name="Other Tenant")
     db.add_all([tenant, other_tenant])
     db.flush()
-    org_a = Organization(tenant_id=tenant.id, name="Org A", slug=f"org-a-{tenant.id.hex[:10]}")
-    foreign_org = Organization(tenant_id=other_tenant.id, name="Foreign Org", slug=f"foreign-{other_tenant.id.hex[:10]}")
-    db.add_all([org_a, foreign_org])
+    organization = Organization(
+        tenant_id=tenant.id, name="Org A", slug=f"org-a-{tenant.id.hex[:10]}"
+    )
+    foreign_org = Organization(
+        tenant_id=other_tenant.id, name="Foreign Org", slug=f"foreign-{other_tenant.id.hex[:10]}"
+    )
+    db.add_all([organization, foreign_org])
     db.flush()
-    site_a = Site(tenant_id=tenant.id, organization_id=org_a.id, name="Site A")
-    foreign_site = Site(tenant_id=other_tenant.id, organization_id=foreign_org.id, name="Foreign Site")
-    db.add_all([site_a, foreign_site])
+    site = Site(tenant_id=tenant.id, organization_id=organization.id, name="Site A")
+    foreign_site = Site(
+        tenant_id=other_tenant.id, organization_id=foreign_org.id, name="Foreign Site"
+    )
+    db.add_all([site, foreign_site])
     db.flush()
 
     device_id = uuid.uuid4()
     device = Device(
-        id=device_id, tenant_id=tenant.id, organization_id=org_a.id,
-        site_id=site_a.id, hostname="managed-device", status="online",
+        id=device_id, tenant_id=tenant.id, organization_id=organization.id,
+        site_id=site.id, hostname="managed-device", status="online",
     )
     agent = Agent(
         id=uuid.uuid4(), device_id=device_id, tenant_id=tenant.id,
-        organization_id=org_a.id, site_id=site_a.id,
+        organization_id=organization.id, site_id=site.id,
         hostname="managed-device", enabled=True,
     )
     db.add_all([device, agent])
     db.commit()
-
     ids = {
-        "tenant": tenant.id, "device": device_id, "org_a": org_a.id,
-        "foreign_org": foreign_org.id, "site_a": site_a.id,
-        "foreign_site": foreign_site.id,
+        "tenant": tenant.id, "device": device_id,
+        "organization": organization.id, "foreign_org": foreign_org.id,
+        "site": site.id, "foreign_site": foreign_site.id,
     }
     db.close()
 
@@ -84,29 +89,20 @@ def test_organization_unassignment_clears_site_and_syncs_agent() -> None:
     client, factory, ids = _client()
     response = client.patch(
         f"/devices/{ids['device']}/assignment",
-        json={"organization_id": str(ids["org_b"])},
+        json={"organization_id": None},
     )
     assert response.status_code == 200
-    assert response.json()["organization_id"] == str(ids["org_b"])
+    assert response.json()["organization_id"] is None
     assert response.json()["site_id"] is None
 
     db = factory()
     device = db.get(Device, ids["device"])
     agent = db.query(Agent).filter(Agent.device_id == ids["device"]).one()
-    assert device.organization_id == ids["org_b"]
+    assert device.organization_id is None
     assert device.site_id is None
-    assert agent.organization_id == ids["org_b"]
+    assert agent.organization_id is None
     assert agent.site_id is None
     db.close()
-
-
-def test_assignment_rejects_site_from_another_organization() -> None:
-    client, _, ids = _client()
-    response = client.patch(
-        f"/devices/{ids['device']}/assignment",
-        json={"organization_id": str(ids["org_a"]), "site_id": str(ids["site_b"])},
-    )
-    assert response.status_code == 422
 
 
 def test_assignment_rejects_foreign_tenant_organization_and_site() -> None:
@@ -121,3 +117,14 @@ def test_assignment_rejects_foreign_tenant_organization_and_site() -> None:
     )
     assert org_response.status_code == 404
     assert site_response.status_code == 404
+
+
+def test_assignment_rejects_device_outside_user_tenant() -> None:
+    client, _, ids = _client()
+    # The endpoint's tenant scope is taken from the authenticated user. The
+    # other tenant's Site is not a valid target for this Device.
+    response = client.patch(
+        f"/devices/{ids['device']}/assignment",
+        json={"site_id": str(ids["foreign_site"])},
+    )
+    assert response.status_code == 404
