@@ -43,6 +43,8 @@ def build_agent_test_client() -> tuple[TestClient, str]:
     db.add(Tenant(id=tenant_id, name="Agent Test Tenant", created_at=datetime.now(timezone.utc)))
     db.commit()
     enrollment_secret, _record = AgentEnrollmentService(db).create(tenant_id)
+    verified = AgentEnrollmentService(db).consume(enrollment_secret)
+    assert verified.tenant_id == tenant_id
     db.close()
 
     def override_db():
