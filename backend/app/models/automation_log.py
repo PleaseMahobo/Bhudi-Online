@@ -3,7 +3,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Text
+from sqlalchemy import ForeignKey, Text
 from sqlalchemy.sql import func
 from sqlalchemy.types import DateTime, String
 from sqlalchemy.orm import Mapped, mapped_column
@@ -24,6 +24,8 @@ class AutomationLog(Base):
         String(36),
         nullable=True,
     )
+
+    tenant_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=True, index=True)
 
     action: Mapped[str | None] = mapped_column(Text)
 
