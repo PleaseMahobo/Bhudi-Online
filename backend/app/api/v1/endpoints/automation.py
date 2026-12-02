@@ -121,7 +121,7 @@ def run_automation(
     tenant_id = str(device.tenant_id)
     if payload.incident_id is not None:
         incident = db.query(Incident).filter(
-            Incident.id == payload.incident_id,
+            Incident.id == str(payload.incident_id),
             Incident.tenant_id == user.tenant_id,
             Incident.device_id == str(payload.device_id),
         ).one_or_none()
