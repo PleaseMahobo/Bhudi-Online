@@ -90,6 +90,16 @@ def _require_agent_token(
     return runtime
 
 
+
+def _require_command_agent(agent_id: uuid.UUID, command_id: uuid.UUID, db: Session) -> AgentCommand:
+    command = db.query(AgentCommand).filter(
+        AgentCommand.id == command_id,
+        AgentCommand.agent_id == agent_id,
+    ).one_or_none()
+    if command is None:
+        raise HTTPException(status_code=404, detail="Command not found")
+    return command
+
 def _sync_enterprise_agent(agent: dict[str, Any], db: Session) -> None:
     try:
         agent_id = uuid.UUID(str(agent["agent_id"]))
