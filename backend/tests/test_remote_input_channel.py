@@ -58,6 +58,8 @@ def _build_client() -> TestClient:
         platform="windows",
         approved=True,
         enabled=True,
+        revoked=False,
+        quarantined=False,
         enrollment_token=AGENT_TOKEN,
         registered_at=datetime.now(timezone.utc),
         last_seen=datetime.now(timezone.utc),
