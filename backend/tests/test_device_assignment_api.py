@@ -57,15 +57,16 @@ def _client():
         id=device_id, tenant_id=tenant.id, organization_id=organization.id,
         site_id=site.id, hostname="managed-device", status="online",
     )
+    agent_id = uuid.uuid4()
     agent = Agent(
-        id=uuid.uuid4(), device_id=device_id, tenant_id=tenant.id,
+        id=agent_id, device_id=device_id, tenant_id=tenant.id,
         organization_id=organization.id, site_id=site.id,
         hostname="managed-device", enabled=True, enrollment_token="agent-test-secret",
     )
     db.add_all([device, agent])
     db.commit()
     ids = {
-        "tenant": tenant.id, "device": device_id,
+        "tenant": tenant.id, "device": device_id, "agent": agent_id,
         "organization": organization.id, "foreign_org": foreign_org.id,
         "site": site.id, "foreign_site": foreign_site.id,
     }
@@ -126,12 +127,12 @@ def test_assignment_rejects_foreign_tenant_organization_and_site() -> None:
 def test_agent_remote_websocket_requires_device_bound_authorization() -> None:
     client, _, ids = _client()
     session = remote_session_manager.create_session(
-        agent_id=ids["device"],
+        agent_id=ids["agent"],
         session_type="desktop",
         metadata={"tenant_id": str(ids["tenant"])},
     )
     with client.websocket_connect(
-        f"/remote-access/sessions/{session.session_id}/agent/{ids['device']}",
+        f"/remote-access/sessions/{session.session_id}/agent/{ids['agent']}",
         headers={"Authorization": "Bearer agent-test-secret"},
     ) as websocket:
         attached = websocket.receive_json()
