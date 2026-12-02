@@ -71,7 +71,11 @@ jobs:
                   "CREATE TABLE organizations (id UUID PRIMARY KEY, "
                   "tenant_id UUID NOT NULL REFERENCES tenants(id))"
               ))
-              connection.execute(text("CREATE TABLE sites (id UUID PRIMARY KEY)"))
+              connection.execute(text(
+                  "CREATE TABLE sites (id UUID PRIMARY KEY, "
+                  "tenant_id UUID NOT NULL REFERENCES tenants(id), "
+                  "organization_id UUID NOT NULL REFERENCES organizations(id))"
+              ))
               connection.execute(text(
                   "CREATE TABLE devices (id UUID PRIMARY KEY, "
                   "tenant_id UUID REFERENCES tenants(id))"
