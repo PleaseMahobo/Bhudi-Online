@@ -101,6 +101,8 @@ def assign_device(
         select(Agent).where(Agent.device_id == device.id).with_for_update()
     )
     if agent is not None:
+        if agent.tenant_id not in (None, device.tenant_id):
+            raise HTTPException(status_code=409, detail="Device agent ownership mismatch")
         agent.tenant_id = device.tenant_id
         agent.organization_id = device.organization_id
         agent.site_id = device.site_id
