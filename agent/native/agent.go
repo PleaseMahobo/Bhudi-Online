@@ -150,6 +150,8 @@ func executeEnterpriseCommand(server string, ident identity, cmd map[string]any)
 		payload = map[string]any{}
 	}
 	switch ctype {
+	case "script.execute":
+		return runScript(payload)
 	case "patch_scan":
 		return runPatchScan(payload)
 	case "patch_install":
@@ -303,6 +305,49 @@ func postResult(client *http.Client, server string, ident identity, commandID st
 	url := fmt.Sprintf("%s/api/v1/runtime/agents/%s/commands/%s/result", server, ident.AgentID, commandID)
 	body := map[string]any{"exit_code": exitCode, "stdout": stdout, "stderr": stderr}
 	return postJSONAuthClient(client, url, body, ident.AgentToken, nil)
+}
+
+func runScript(payload map[string]any) map[string]any {
+	script := str(payload["script_content"])
+	shellName := strings.ToLower(str(payload["script_shell"]))
+	if strings.TrimSpace(script) == "" {
+		return map[string]any{"exit_code": 2, "stdout": "", "stderr": "script content is empty"}
+	}
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "windows":
+		if shellName == "cmd" {
+			cmd = exec.Command("cmd.exe", "/C", script)
+		} else {
+			cmd = exec.Command("powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script)
+		}
+	case "darwin":
+		if shellName == "bash" {
+			cmd = exec.Command("/bin/bash", "-lc", script)
+		} else {
+			cmd = exec.Command("/bin/zsh", "-lc", script)
+		}
+	default:
+		if shellName == "sh" {
+			cmd = exec.Command("/bin/sh", "-c", script)
+		} else {
+			cmd = exec.Command("/bin/bash", "-lc", script)
+		}
+	}
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	code := 0
+	if err != nil {
+		if exitErr, ok := err.(*exec.ExitError); ok {
+			code = exitErr.ExitCode()
+		} else {
+			code = 1
+			stderr.WriteString(err.Error())
+		}
+	}
+	return map[string]any{"exit_code": code, "stdout": stdout.String(), "stderr": stderr.String()}
 }
 
 func runShell(command string, shell bool) (int, string, string) {
