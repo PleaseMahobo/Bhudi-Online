@@ -14,6 +14,7 @@ from app.core.dependencies import current_tenant_user
 from app.models.incident import Incident
 from app.services.agent_auth_service import authenticate_agent, bearer_token
 from app.services.device_access_service import DeviceAccessService
+from app.services.agent_dispatcher import AgentDispatcher
 from app.models.action import Action
 from app.models.automation_log import AutomationLog
 from app.models.response_action import ResponseAction
@@ -181,6 +182,31 @@ def run_automation(
             incident_id=str(payload.incident_id) if payload.incident_id else None,
         )
         db.add(log)
+        db.flush()
+
+        # Scripts are first-class Device commands. The Agent receives the
+        # work through the same durable queue as remote operations and patches.
+        agent_device, agent = DeviceAccessService(db).get_agent_for_device(
+            device_id=device.id,
+            tenant_id=user.tenant_id,
+        )
+        command = AgentDispatcher(db).queue_command(
+            agent_id=agent.id,
+            tenant_id=user.tenant_id,
+            requested_by=user.id,
+            command_type="script.execute",
+            payload={
+                "device_id": str(agent_device.id),
+                "script_task_id": str(task.id),
+                "script_name": script.name,
+                "script_content": content,
+                "script_shell": shell,
+                "parameters": task_parameters,
+            },
+            priority=70,
+            timeout_seconds=900,
+        )
+        task.parameters = {**task_parameters, "command_id": str(command.id)}
         db.commit()
         db.refresh(script)
         db.refresh(task)
@@ -191,6 +217,9 @@ def run_automation(
             "script_id": str(script.id),
             "task_id": str(task.id),
             "action_id": str(action.id),
+            "command_id": str(command.id),
+            "device_id": str(device.id),
+            "agent_id": str(agent.id),
         }
         if response_action is not None:
             db.refresh(response_action)
