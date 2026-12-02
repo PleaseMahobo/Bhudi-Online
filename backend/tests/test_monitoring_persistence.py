@@ -12,6 +12,9 @@ from sqlalchemy.pool import StaticPool
 from app.api.v1.endpoints import monitoring
 from app.core.bootstrap import _bootstrap_metadata_for_engine
 from app.database.session import get_db
+from app.core.dependencies import current_tenant_user
+from types import SimpleNamespace
+from uuid import UUID
 from app.models.device_management import MaintenanceWindow
 from app.models.monitoring import MonitoringAlert, MonitoringCheck
 
@@ -33,6 +36,7 @@ def _test_app():
     app = FastAPI()
     app.include_router(monitoring.router, prefix="/monitoring")
     app.dependency_overrides[get_db] = override_get_db
+    app.dependency_overrides[current_tenant_user] = lambda: SimpleNamespace(tenant_id=TEST_TENANT_ID)
     return app, TestingSessionLocal
 
 
