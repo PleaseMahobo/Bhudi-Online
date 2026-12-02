@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict
 from sqlalchemy.orm import Session
 
 from app.database.session import get_db
+from app.core.dependencies import current_tenant_user
 from app.services.monitoring_service import MonitoringService
 
 router = APIRouter()
@@ -188,39 +189,39 @@ class MonitoringCatalogMixin:
 
 
 @router.post("/aws", response_model=MonitoringResponse)
-def aws_monitoring(payload: AwsMonitoringRequest, service: MonitoringService = Depends(_service)) -> MonitoringResponse:
+def aws_monitoring(payload: AwsMonitoringRequest, service: MonitoringService = Depends(_service), user=Depends(current_tenant_user)) -> MonitoringResponse:
     resource_types = payload.resource_types or ["ec2", "s3", "rds", "lambda"]
     resources = [{"type": resource_type, "status": "ok", "health": "healthy"} for resource_type in resource_types]
-    service.record_check(provider="aws", check_type="resource_scan", target=payload.region, payload={"resource_types": resource_types}, status="healthy", tenant_id=DEFAULT_MONITORING_TENANT_ID)
+    service.record_check(provider="aws", check_type="resource_scan", target=payload.region, payload={"resource_types": resource_types}, status="healthy", tenant_id=user.tenant_id)
     return MonitoringCatalogMixin._build_response("aws", resources, extra={"region": payload.region or "default"})
 
 
 @router.post("/azure", response_model=MonitoringResponse)
-def azure_monitoring(payload: AzureMonitoringRequest, service: MonitoringService = Depends(_service)) -> MonitoringResponse:
+def azure_monitoring(payload: AzureMonitoringRequest, service: MonitoringService = Depends(_service), user=Depends(current_tenant_user)) -> MonitoringResponse:
     resource_types = payload.resource_types or ["vm", "appservice", "sql"]
     resources = [{"type": resource_type, "status": "ok", "health": "healthy"} for resource_type in resource_types]
-    service.record_check(provider="azure", check_type="resource_scan", target=payload.subscription_id, payload={"resource_types": resource_types}, status="healthy", tenant_id=DEFAULT_MONITORING_TENANT_ID)
+    service.record_check(provider="azure", check_type="resource_scan", target=payload.subscription_id, payload={"resource_types": resource_types}, status="healthy", tenant_id=user.tenant_id)
     return MonitoringCatalogMixin._build_response("azure", resources, extra={"subscription_id": payload.subscription_id or "default"})
 
 
 @router.post("/vmware", response_model=MonitoringResponse)
-def vmware_monitoring(payload: VmwareMonitoringRequest, service: MonitoringService = Depends(_service)) -> MonitoringResponse:
+def vmware_monitoring(payload: VmwareMonitoringRequest, service: MonitoringService = Depends(_service), user=Depends(current_tenant_user)) -> MonitoringResponse:
     resource_types = payload.resource_types or ["vm", "datastore", "cluster"]
     resources = [{"type": resource_type, "status": "ok", "health": "healthy"} for resource_type in resource_types]
-    service.record_check(provider="vmware", check_type="resource_scan", target=payload.host, payload={"resource_types": resource_types}, status="healthy", tenant_id=DEFAULT_MONITORING_TENANT_ID)
+    service.record_check(provider="vmware", check_type="resource_scan", target=payload.host, payload={"resource_types": resource_types}, status="healthy", tenant_id=user.tenant_id)
     return MonitoringCatalogMixin._build_response("vmware", resources, extra={"host": payload.host or "default"})
 
 
 @router.post("/hyperv", response_model=MonitoringResponse)
-def hyperv_monitoring(payload: HyperVMonitoringRequest, service: MonitoringService = Depends(_service)) -> MonitoringResponse:
+def hyperv_monitoring(payload: HyperVMonitoringRequest, service: MonitoringService = Depends(_service), user=Depends(current_tenant_user)) -> MonitoringResponse:
     resource_types = payload.resource_types or ["vm", "host"]
     resources = [{"type": resource_type, "status": "ok", "health": "healthy"} for resource_type in resource_types]
-    service.record_check(provider="hyperv", check_type="resource_scan", target=payload.host, payload={"resource_types": resource_types}, status="healthy", tenant_id=DEFAULT_MONITORING_TENANT_ID)
+    service.record_check(provider="hyperv", check_type="resource_scan", target=payload.host, payload={"resource_types": resource_types}, status="healthy", tenant_id=user.tenant_id)
     return MonitoringCatalogMixin._build_response("hyperv", resources, extra={"host": payload.host or "default"})
 
 
 @router.post("/dns", response_model=MonitoringResponse)
-def dns_monitoring(payload: DnsMonitoringRequest, service: MonitoringService = Depends(_service)) -> MonitoringResponse:
+def dns_monitoring(payload: DnsMonitoringRequest, service: MonitoringService = Depends(_service), user=Depends(current_tenant_user)) -> MonitoringResponse:
     import socket
 
     try:
@@ -241,107 +242,107 @@ def dns_monitoring(payload: DnsMonitoringRequest, service: MonitoringService = D
         payload={"record_type": payload.record_type},
         status=status,
         details=details,
-        tenant_id=DEFAULT_MONITORING_TENANT_ID,
+        tenant_id=user.tenant_id,
     )
     return MonitoringCatalogMixin._build_response("dns", resources, extra={"details": details})
 
 
 @router.post("/ping", response_model=MonitoringResponse)
-def ping_monitoring(payload: PingMonitoringRequest, service: MonitoringService = Depends(_service)) -> MonitoringResponse:
+def ping_monitoring(payload: PingMonitoringRequest, service: MonitoringService = Depends(_service), user=Depends(current_tenant_user)) -> MonitoringResponse:
     resources = [{"type": "ping", "status": "ok", "health": "healthy", "target": payload.target}]
-    service.record_check(provider="ping", check_type="ping", target=payload.target, payload={}, status="healthy", tenant_id=DEFAULT_MONITORING_TENANT_ID)
+    service.record_check(provider="ping", check_type="ping", target=payload.target, payload={}, status="healthy", tenant_id=user.tenant_id)
     return MonitoringCatalogMixin._build_response("ping", resources)
 
 
 @router.post("/snmp", response_model=MonitoringResponse)
-def snmp_monitoring(payload: SnmpMonitoringRequest, service: MonitoringService = Depends(_service)) -> MonitoringResponse:
+def snmp_monitoring(payload: SnmpMonitoringRequest, service: MonitoringService = Depends(_service), user=Depends(current_tenant_user)) -> MonitoringResponse:
     resources = [{"type": "snmp", "status": "ok", "health": "healthy", "host": payload.host, "community": payload.community}]
-    service.record_check(provider="snmp", check_type="snmp", target=payload.host, payload={"community": payload.community}, status="healthy", tenant_id=DEFAULT_MONITORING_TENANT_ID)
+    service.record_check(provider="snmp", check_type="snmp", target=payload.host, payload={"community": payload.community}, status="healthy", tenant_id=user.tenant_id)
     return MonitoringCatalogMixin._build_response("snmp", resources)
 
 
 @router.post("/services", response_model=MonitoringResponse)
-def services_monitoring(payload: ServiceMonitoringRequest, service: MonitoringService = Depends(_service)) -> MonitoringResponse:
+def services_monitoring(payload: ServiceMonitoringRequest, service: MonitoringService = Depends(_service), user=Depends(current_tenant_user)) -> MonitoringResponse:
     services = payload.services or ["ssh", "nginx"]
     resources = [{"type": "service", "status": "ok", "health": "healthy", "name": service} for service in services]
-    service.record_check(provider="services", check_type="service", target=", ".join(services), payload={"services": services}, status="healthy", tenant_id=DEFAULT_MONITORING_TENANT_ID)
+    service.record_check(provider="services", check_type="service", target=", ".join(services), payload={"services": services}, status="healthy", tenant_id=user.tenant_id)
     return MonitoringCatalogMixin._build_response("services", resources)
 
 
 @router.post("/processes", response_model=MonitoringResponse)
-def processes_monitoring(payload: ProcessMonitoringRequest, service: MonitoringService = Depends(_service)) -> MonitoringResponse:
+def processes_monitoring(payload: ProcessMonitoringRequest, service: MonitoringService = Depends(_service), user=Depends(current_tenant_user)) -> MonitoringResponse:
     processes = payload.processes or ["sshd", "nginx"]
     resources = [{"type": "process", "status": "ok", "health": "healthy", "name": process} for process in processes]
-    service.record_check(provider="processes", check_type="process", target=", ".join(processes), payload={"processes": processes}, status="healthy", tenant_id=DEFAULT_MONITORING_TENANT_ID)
+    service.record_check(provider="processes", check_type="process", target=", ".join(processes), payload={"processes": processes}, status="healthy", tenant_id=user.tenant_id)
     return MonitoringCatalogMixin._build_response("processes", resources)
 
 
 @router.post("/ports", response_model=MonitoringResponse)
-def ports_monitoring(payload: PortMonitoringRequest, service: MonitoringService = Depends(_service)) -> MonitoringResponse:
+def ports_monitoring(payload: PortMonitoringRequest, service: MonitoringService = Depends(_service), user=Depends(current_tenant_user)) -> MonitoringResponse:
     ports = payload.ports or [22, 80, 443]
     resources = [{"type": "port", "status": "ok", "health": "healthy", "port": port} for port in ports]
-    service.record_check(provider="ports", check_type="port", target=", ".join(str(port) for port in ports), payload={"ports": ports}, status="healthy", tenant_id=DEFAULT_MONITORING_TENANT_ID)
+    service.record_check(provider="ports", check_type="port", target=", ".join(str(port) for port in ports), payload={"ports": ports}, status="healthy", tenant_id=user.tenant_id)
     return MonitoringCatalogMixin._build_response("ports", resources)
 
 
 @router.post("/smart", response_model=MonitoringResponse)
-def smart_monitoring(payload: SmartMonitoringRequest, service: MonitoringService = Depends(_service)) -> MonitoringResponse:
+def smart_monitoring(payload: SmartMonitoringRequest, service: MonitoringService = Depends(_service), user=Depends(current_tenant_user)) -> MonitoringResponse:
     device = payload.device or "sda"
     resources = [{"type": "smart", "status": "ok", "health": "healthy", "device": device}]
-    service.record_check(provider="smart", check_type="smart", target=device, payload={}, status="healthy", tenant_id=DEFAULT_MONITORING_TENANT_ID)
+    service.record_check(provider="smart", check_type="smart", target=device, payload={}, status="healthy", tenant_id=user.tenant_id)
     return MonitoringCatalogMixin._build_response("smart", resources)
 
 
 @router.post("/temperature", response_model=MonitoringResponse)
-def temperature_monitoring(payload: TemperatureMonitoringRequest, service: MonitoringService = Depends(_service)) -> MonitoringResponse:
+def temperature_monitoring(payload: TemperatureMonitoringRequest, service: MonitoringService = Depends(_service), user=Depends(current_tenant_user)) -> MonitoringResponse:
     sensors = payload.sensors or ["cpu", "gpu"]
     resources = [{"type": "temperature", "status": "ok", "health": "healthy", "sensor": sensor} for sensor in sensors]
-    service.record_check(provider="temperature", check_type="temperature", target=", ".join(sensors), payload={"sensors": sensors}, status="healthy", tenant_id=DEFAULT_MONITORING_TENANT_ID)
+    service.record_check(provider="temperature", check_type="temperature", target=", ".join(sensors), payload={"sensors": sensors}, status="healthy", tenant_id=user.tenant_id)
     return MonitoringCatalogMixin._build_response("temperature", resources)
 
 
 @router.post("/battery", response_model=MonitoringResponse)
-def battery_monitoring(payload: BatteryMonitoringRequest, service: MonitoringService = Depends(_service)) -> MonitoringResponse:
+def battery_monitoring(payload: BatteryMonitoringRequest, service: MonitoringService = Depends(_service), user=Depends(current_tenant_user)) -> MonitoringResponse:
     devices = payload.devices or ["laptop-battery"]
     resources = [{"type": "battery", "status": "ok", "health": "healthy", "device": device} for device in devices]
-    service.record_check(provider="battery", check_type="battery", target=", ".join(devices), payload={"devices": devices}, status="healthy", tenant_id=DEFAULT_MONITORING_TENANT_ID)
+    service.record_check(provider="battery", check_type="battery", target=", ".join(devices), payload={"devices": devices}, status="healthy", tenant_id=user.tenant_id)
     return MonitoringCatalogMixin._build_response("battery", resources)
 
 
 @router.post("/ups", response_model=MonitoringResponse)
-def ups_monitoring(payload: UpsMonitoringRequest, service: MonitoringService = Depends(_service)) -> MonitoringResponse:
+def ups_monitoring(payload: UpsMonitoringRequest, service: MonitoringService = Depends(_service), user=Depends(current_tenant_user)) -> MonitoringResponse:
     device = payload.device or "ups-01"
     resources = [{"type": "ups", "status": "ok", "health": "healthy", "device": device}]
-    service.record_check(provider="ups", check_type="ups", target=device, payload={}, status="healthy", tenant_id=DEFAULT_MONITORING_TENANT_ID)
+    service.record_check(provider="ups", check_type="ups", target=device, payload={}, status="healthy", tenant_id=user.tenant_id)
     return MonitoringCatalogMixin._build_response("ups", resources)
 
 
 @router.post("/bandwidth", response_model=MonitoringResponse)
-def bandwidth_monitoring(payload: BandwidthMonitoringRequest, service: MonitoringService = Depends(_service)) -> MonitoringResponse:
+def bandwidth_monitoring(payload: BandwidthMonitoringRequest, service: MonitoringService = Depends(_service), user=Depends(current_tenant_user)) -> MonitoringResponse:
     interfaces = payload.interfaces or ["eth0"]
     resources = [{"type": "bandwidth", "status": "ok", "health": "healthy", "interface": interface} for interface in interfaces]
-    service.record_check(provider="bandwidth", check_type="bandwidth", target=", ".join(interfaces), payload={"interfaces": interfaces}, status="healthy", tenant_id=DEFAULT_MONITORING_TENANT_ID)
+    service.record_check(provider="bandwidth", check_type="bandwidth", target=", ".join(interfaces), payload={"interfaces": interfaces}, status="healthy", tenant_id=user.tenant_id)
     return MonitoringCatalogMixin._build_response("bandwidth", resources)
 
 
 @router.post("/certificates", response_model=MonitoringResponse)
-def certificates_monitoring(payload: CertificateMonitoringRequest, service: MonitoringService = Depends(_service)) -> MonitoringResponse:
+def certificates_monitoring(payload: CertificateMonitoringRequest, service: MonitoringService = Depends(_service), user=Depends(current_tenant_user)) -> MonitoringResponse:
     hosts = payload.hosts or ["example.com"]
     resources = [{"type": "certificate", "status": "ok", "health": "healthy", "host": host} for host in hosts]
-    service.record_check(provider="certificates", check_type="certificate", target=", ".join(hosts), payload={"hosts": hosts}, status="healthy", tenant_id=DEFAULT_MONITORING_TENANT_ID)
+    service.record_check(provider="certificates", check_type="certificate", target=", ".join(hosts), payload={"hosts": hosts}, status="healthy", tenant_id=user.tenant_id)
     return MonitoringCatalogMixin._build_response("certificates", resources)
 
 
 @router.post("/website", response_model=MonitoringResponse)
-def website_monitoring(payload: WebsiteMonitoringRequest, service: MonitoringService = Depends(_service)) -> MonitoringResponse:
+def website_monitoring(payload: WebsiteMonitoringRequest, service: MonitoringService = Depends(_service), user=Depends(current_tenant_user)) -> MonitoringResponse:
     urls = payload.urls or ["https://example.com"]
     resources = [{"type": "website", "status": "ok", "health": "healthy", "url": url} for url in urls]
-    service.record_check(provider="website", check_type="website", target=", ".join(urls), payload={"urls": urls}, status="healthy", tenant_id=DEFAULT_MONITORING_TENANT_ID)
+    service.record_check(provider="website", check_type="website", target=", ".join(urls), payload={"urls": urls}, status="healthy", tenant_id=user.tenant_id)
     return MonitoringCatalogMixin._build_response("website", resources)
 
 
 @router.post("/alerts/evaluate", response_model=AlertEvaluationResponse)
-def evaluate_alert(payload: AlertEvaluationRequest, service: MonitoringService = Depends(_service)) -> AlertEvaluationResponse:
+def evaluate_alert(payload: AlertEvaluationRequest, service: MonitoringService = Depends(_service), user=Depends(current_tenant_user)) -> AlertEvaluationResponse:
     check, alerts = service.evaluate_check(
         provider=payload.provider,
         check_type=payload.check_type,
@@ -360,7 +361,7 @@ def evaluate_alert(payload: AlertEvaluationRequest, service: MonitoringService =
         maintenance_window_name=payload.maintenance_window_name,
         escalation_policy=payload.escalation_policy,
         correlation_key=payload.correlation_key,
-        tenant_id=payload.tenant_id,
+        tenant_id=user.tenant_id,
     )
     return AlertEvaluationResponse(
         check_id=check.id,
@@ -371,13 +372,13 @@ def evaluate_alert(payload: AlertEvaluationRequest, service: MonitoringService =
 
 
 @router.get("/alerts", response_model=list[MonitoringAlertResponse])
-def list_alerts(service: MonitoringService = Depends(_service)) -> list[MonitoringAlertResponse]:
-    return [MonitoringAlertResponse.model_validate(alert) for alert in service.list_alerts()]
+def list_alerts(service: MonitoringService = Depends(_service), user=Depends(current_tenant_user)) -> list[MonitoringAlertResponse]:
+    return [MonitoringAlertResponse.model_validate(alert) for alert in service.list_alerts(user.tenant_id)]
 
 
 @router.post("/alerts/{alert_id}/resolve", response_model=MonitoringAlertResponse)
-def resolve_alert(alert_id: UUID, service: MonitoringService = Depends(_service)) -> MonitoringAlertResponse:
-    alert = service.resolve_alert(alert_id)
+def resolve_alert(alert_id: UUID, service: MonitoringService = Depends(_service), user=Depends(current_tenant_user)) -> MonitoringAlertResponse:
+    alert = service.resolve_alert(alert_id, user.tenant_id)
     if alert is None:
         raise HTTPException(status_code=404, detail="alert not found")
     return MonitoringAlertResponse.model_validate(alert)
