@@ -4,7 +4,6 @@ from rmm_test_utils import build_agent_test_client
 
 
 def test_common_package_tasks_translate_to_os_specific_commands() -> None:
-    client, secret = build_agent_test_client()
     cases = [
         ("linux", "install nginx", "sudo apt-get update && sudo apt-get install -y nginx"),
         ("linux", "update nginx", "sudo apt-get update && sudo apt-get install -y nginx"),
@@ -14,6 +13,7 @@ def test_common_package_tasks_translate_to_os_specific_commands() -> None:
         ("darwin", "uninstall nginx", "brew uninstall nginx"),
     ]
     for platform_name, raw_command, expected in cases:
+        client, secret = build_agent_test_client()
         response = client.post(
             "/runtime/enroll",
             json={
