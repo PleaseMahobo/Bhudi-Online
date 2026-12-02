@@ -218,11 +218,13 @@ def open_remote_desktop(
 ) -> RemoteAccessQueuedResponse:
     session = service.create_interactive_session(
         agent_id=payload.agent_id,
+        tenant_id=_user.tenant_id,
         session_type="desktop",
         metadata=payload.model_dump(exclude={"agent_id"}),
     )
     command = service.queue_operation(
         agent_id=payload.agent_id,
+        tenant_id=_user.tenant_id,
         operation="remote_desktop",
         payload={
             **payload.model_dump(exclude={"agent_id"}),
@@ -419,7 +421,7 @@ def get_remote_access_operation(
     service: RemoteAccessService = Depends(_service),
     _user: User = Depends(get_current_user),
 ) -> RemoteAccessQueuedResponse:
-    command = service.get_operation(command_id)
+    command = service.get_operation(command_id, _user.tenant_id)
     if command is None or not service.is_remote_access_command(command):
         raise HTTPException(status_code=404, detail="remote access operation not found")
 
@@ -433,7 +435,7 @@ def get_remote_session(
     service: RemoteAccessService = Depends(_service),
     _user: User = Depends(get_current_user),
 ) -> RemoteSessionResponse:
-    session = service.get_session(session_id)
+    session = service.get_session_for_tenant(session_id, _user.tenant_id)
     if session is None:
         raise HTTPException(status_code=404, detail="remote session not found")
     return _session_response(session)
@@ -445,6 +447,9 @@ async def close_remote_session(
     service: RemoteAccessService = Depends(_service),
     _user: User = Depends(require_mfa_for_actions),
 ) -> RemoteSessionResponse:
+    session = service.get_session_for_tenant(session_id, _user.tenant_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="remote session not found")
     session = await remote_session_manager.close_session(session_id)
     if session is None:
         raise HTTPException(status_code=404, detail="remote session not found")
