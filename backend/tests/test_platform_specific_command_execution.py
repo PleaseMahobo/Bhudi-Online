@@ -4,9 +4,8 @@ from rmm_test_utils import build_agent_test_client
 
 
 def test_linux_and_macos_commands_use_platform_specific_defaults() -> None:
-    client, secret = build_agent_test_client()
-
     for platform_name, expected_shell, expected_package_manager in [("linux", "/bin/bash", "apt"), ("darwin", "/bin/zsh", "brew")]:
+        client, secret = build_agent_test_client()
         response = client.post(
             "/runtime/enroll",
             json={
