@@ -398,14 +398,28 @@ class MonitoringService:
         except Exception:
             pass
 
-    def list_checks(self) -> list[MonitoringCheck]:
-        return self.db.query(MonitoringCheck).order_by(MonitoringCheck.created_at.desc()).all()
+    def list_checks(self, tenant_id: UUID) -> list[MonitoringCheck]:
+        return (
+            self.db.query(MonitoringCheck)
+            .filter(MonitoringCheck.tenant_id == tenant_id)
+            .order_by(MonitoringCheck.created_at.desc())
+            .all()
+        )
 
-    def list_alerts(self) -> list[MonitoringAlert]:
-        return self.db.query(MonitoringAlert).order_by(MonitoringAlert.created_at.desc()).all()
+    def list_alerts(self, tenant_id: UUID) -> list[MonitoringAlert]:
+        return (
+            self.db.query(MonitoringAlert)
+            .filter(MonitoringAlert.tenant_id == tenant_id)
+            .order_by(MonitoringAlert.created_at.desc())
+            .limit(500)
+            .all()
+        )
 
-    def resolve_alert(self, alert_id: UUID) -> MonitoringAlert | None:
-        alert = self.db.get(MonitoringAlert, alert_id)
+    def resolve_alert(self, alert_id: UUID, tenant_id: UUID) -> MonitoringAlert | None:
+        alert = self.db.query(MonitoringAlert).filter(
+            MonitoringAlert.id == alert_id,
+            MonitoringAlert.tenant_id == tenant_id,
+        ).one_or_none()
         if alert is None:
             return None
         alert.resolved = True
