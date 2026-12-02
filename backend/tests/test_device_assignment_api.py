@@ -37,14 +37,12 @@ def _client():
     db.add_all([tenant, other_tenant])
     db.flush()
     org_a = Organization(tenant_id=tenant.id, name="Org A", slug=f"org-a-{tenant.id.hex[:10]}")
-    org_b = Organization(tenant_id=tenant.id, name="Org B", slug=f"org-b-{tenant.id.hex[:10]}")
     foreign_org = Organization(tenant_id=other_tenant.id, name="Foreign Org", slug=f"foreign-{other_tenant.id.hex[:10]}")
-    db.add_all([org_a, org_b, foreign_org])
+    db.add_all([org_a, foreign_org])
     db.flush()
     site_a = Site(tenant_id=tenant.id, organization_id=org_a.id, name="Site A")
-    site_b = Site(tenant_id=tenant.id, organization_id=org_b.id, name="Site B")
     foreign_site = Site(tenant_id=other_tenant.id, organization_id=foreign_org.id, name="Foreign Site")
-    db.add_all([site_a, site_b, foreign_site])
+    db.add_all([site_a, foreign_site])
     db.flush()
 
     device_id = uuid.uuid4()
@@ -62,8 +60,8 @@ def _client():
 
     ids = {
         "tenant": tenant.id, "device": device_id, "org_a": org_a.id,
-        "org_b": org_b.id, "foreign_org": foreign_org.id,
-        "site_a": site_a.id, "site_b": site_b.id, "foreign_site": foreign_site.id,
+        "foreign_org": foreign_org.id, "site_a": site_a.id,
+        "foreign_site": foreign_site.id,
     }
     db.close()
 
@@ -82,7 +80,7 @@ def _client():
     return TestClient(app), factory, ids
 
 
-def test_organization_reassignment_clears_old_site_and_syncs_agent() -> None:
+def test_organization_unassignment_clears_site_and_syncs_agent() -> None:
     client, factory, ids = _client()
     response = client.patch(
         f"/devices/{ids['device']}/assignment",
