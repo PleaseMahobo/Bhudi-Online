@@ -11,6 +11,7 @@ from app.models.software_deployment import (
     DeploymentTarget,
     SoftwarePackage,
 )
+from app.services.device_access_service import DeviceAccessService
 from app.schemas.software_deployment import (
     DeploymentJobCreate,
     DeploymentJobSummary,
@@ -157,13 +158,22 @@ class SoftwareDeploymentService:
         self.db.add(job)
         self.db.flush()
 
+        if payload.tenant_id is None or not payload.device_ids or payload.hostnames:
+            raise ValueError("tenant_scoped_canonical_device_targets_required")
+        access = DeviceAccessService(self.db)
         for did in list(payload.device_ids or []):
-            self.db.add(
-                DeploymentTarget(job_id=job.id, device_id=did, status="pending")
+            device, agent = access.get_agent_for_device(
+                device_id=did,
+                tenant_id=payload.tenant_id,
             )
-        for hn in list(payload.hostnames or []):
             self.db.add(
-                DeploymentTarget(job_id=job.id, hostname=hn, status="pending")
+                DeploymentTarget(
+                    job_id=job.id,
+                    device_id=device.id,
+                    agent_id=agent.id,
+                    hostname=device.hostname or agent.hostname,
+                    status="pending",
+                )
             )
 
         self._recompute_job_counts(job)
