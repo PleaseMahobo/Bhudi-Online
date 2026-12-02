@@ -29,7 +29,7 @@ def telemetry_device(
     _device, agent = DeviceAccessService(db).get_agent_for_device(
         device_id=device_uuid, tenant_id=user.tenant_id
     )
-    points = get_metrics(str(agent.id), minutes=minutes)
+    points = get_metrics(str(device_uuid), minutes=minutes)
     for point in points:
         point["device_id"] = str(device_uuid)
     return {"device_id": str(device_uuid), "count": len(points), "points": points}
