@@ -217,7 +217,6 @@ def agent_pending_commands(
             "priority": command.priority,
             "timeout_seconds": command.timeout_seconds,
         })
-        dispatcher.mark_sent(command.id)
     return {"commands": commands}
 
 
