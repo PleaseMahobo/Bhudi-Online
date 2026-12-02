@@ -124,6 +124,15 @@ def upgrade() -> None:
             f"Refusing hierarchy migration: {invalid_devices} Device row(s) violate Tenant/Organization/Site ownership."
         )
 
+    unlinked_approved_agents = bind.execute(sa.text("""
+        SELECT count(*) FROM agents
+        WHERE registration_state = 'approved' AND device_id IS NULL
+    """)).scalar_one()
+    if unlinked_approved_agents:
+        raise RuntimeError(
+            f"Refusing hierarchy migration: {unlinked_approved_agents} approved Agent row(s) are not attached to a Device."
+        )
+
     invalid_agents = bind.execute(sa.text("""
         SELECT count(*)
         FROM agents a
@@ -173,6 +182,11 @@ def upgrade() -> None:
         "devices",
         "organization_id IS NULL OR tenant_id IS NOT NULL",
     )
+    op.create_check_constraint(
+        "ck_approved_agents_require_device",
+        "agents",
+        "registration_state <> 'approved' OR device_id IS NOT NULL",
+    )
     op.create_foreign_key(
         "fk_agents_device_tenant_consistent",
         "agents",
@@ -184,6 +198,7 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     op.drop_constraint("fk_agents_device_tenant_consistent", "agents", type_="foreignkey")
+    op.drop_constraint("ck_approved_agents_require_device", "agents", type_="check")
     op.drop_constraint("ck_devices_org_requires_tenant", "devices", type_="check")
     op.drop_constraint("ck_devices_site_requires_org_tenant", "devices", type_="check")
     op.drop_constraint("fk_devices_site_org_tenant_consistent", "devices", type_="foreignkey")
