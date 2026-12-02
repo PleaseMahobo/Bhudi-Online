@@ -25,6 +25,9 @@ def queue_command(
     db: Session = Depends(get_db),
     _user: User = Depends(require_mfa_for_actions),
 ):
+    if _user.tenant_id is None:
+        raise HTTPException(status_code=403, detail="Tenant association required")
+
     normalized_payload, payload_errors = validate_command_payload(
         request.command_type,
         request.payload,
