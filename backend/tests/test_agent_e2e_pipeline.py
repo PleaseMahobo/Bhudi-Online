@@ -111,7 +111,13 @@ def test_enrollment_heartbeat_command_result_pipeline() -> None:
         headers=headers,
     )
     assert pending.status_code == 200, pending.text
-    assert pending.json()["commands"][0]["status"] == "dispatched"
+    assert pending.json()["commands"][0]["status"] == "pending"
+    acknowledged = client.post(
+        f"/runtime/agents/{agent_id}/commands/{command['command_id']}/ack",
+        headers=headers,
+        json={"status": "running"},
+    )
+    assert acknowledged.status_code == 200, acknowledged.text
 
     completed = client.post(
         f"/runtime/agents/{identity['agent_id']}/commands/{command['command_id']}/result",
