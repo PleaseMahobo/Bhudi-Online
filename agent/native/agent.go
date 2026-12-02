@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"net/url"
 	"encoding/hex"
@@ -59,8 +60,9 @@ type commandItem struct {
 	CommandID   string         `json:"command_id"`
 	Command     string         `json:"command"`
 	Shell       bool           `json:"shell"`
-	CommandType string         `json:"command_type"`
-	Payload     map[string]any `json:"payload"`
+	CommandType    string         `json:"command_type"`
+	TimeoutSeconds int            `json:"timeout_seconds"`
+	Payload        map[string]any `json:"payload"`
 }
 
 func runAgent(cfg runConfig) {
@@ -138,6 +140,7 @@ func cycle(client *http.Client, server string, ident *identity) error {
 				"command": c.Command,
 				"shell": c.Shell,
 				"command_type": c.CommandType,
+				"timeout_seconds": c.TimeoutSeconds,
 				"payload": c.Payload,
 			})
 			code, _ := result["exit_code"].(int)
@@ -176,9 +179,9 @@ func executeEnterpriseCommand(server string, ident identity, cmd map[string]any)
 	}
 	switch ctype {
 	case "script.execute":
-		return runScript(payload)
+		return runScript(payload, intFromAny(cmd["timeout_seconds"], 300))
 	case "software.install":
-		return runSoftwareInstall(payload)
+		return runSoftwareInstall(payload, intFromAny(cmd["timeout_seconds"], 300))
 	case "patch_scan":
 		return runPatchScan(payload)
 	case "patch_install":
@@ -334,7 +337,9 @@ func postResult(client *http.Client, server string, ident identity, commandID st
 	return postJSONAuthClient(client, url, body, ident.AgentToken, nil)
 }
 
-func runSoftwareInstall(payload map[string]any) map[string]any {
+func runSoftwareInstall(payload map[string]any, timeoutSeconds int) map[string]any {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeoutSeconds)*time.Second)
+	defer cancel()
 	packageData, _ := payload["package"].(map[string]any)
 	if packageData == nil {
 		return map[string]any{"exit_code": 2, "stdout": "", "stderr": "deployment package metadata is missing"}
@@ -353,22 +358,22 @@ func runSoftwareInstall(payload map[string]any) map[string]any {
 		}
 		if runtime.GOOS == "windows" && wingetID != "" {
 			args := []string{"uninstall", "--id", wingetID, "--exact", "--silent"}
-			return runSoftwareCommand("winget", append(args, strings.Fields(uninstallArgs)...))
+			return runSoftwareCommand(ctx, "winget", append(args, strings.Fields(uninstallArgs)...))
 		}
 		if runtime.GOOS == "windows" && chocoID != "" {
 			args := []string{"uninstall", chocoID, "-y", "--no-progress"}
-			return runSoftwareCommand("choco", append(args, strings.Fields(uninstallArgs)...))
+			return runSoftwareCommand(ctx, "choco", append(args, strings.Fields(uninstallArgs)...))
 		}
 		return map[string]any{"exit_code": 2, "stdout": "", "stderr": "no supported uninstall command is configured"}
 	}
 
 	if runtime.GOOS == "windows" && wingetID != "" {
 		args := []string{"install", "--id", wingetID, "--exact", "--silent", "--accept-package-agreements", "--accept-source-agreements"}
-		return runSoftwareCommand("winget", append(args, strings.Fields(installArgs)...))
+		return runSoftwareCommand(ctx, "winget", append(args, strings.Fields(installArgs)...))
 	}
 	if runtime.GOOS == "windows" && chocoID != "" {
 		args := []string{"install", chocoID, "-y", "--no-progress"}
-		return runSoftwareCommand("choco", append(args, strings.Fields(installArgs)...))
+		return runSoftwareCommand(ctx, "choco", append(args, strings.Fields(installArgs)...))
 	}
 
 	sourceURL := str(packageData["source_url"])
@@ -379,7 +384,7 @@ func runSoftwareInstall(payload map[string]any) map[string]any {
 	if fileName == "" {
 		fileName = filepath.Base(sourceURL)
 	}
-	path, size, err := downloadDeploymentPackage(sourceURL, fileName, str(packageData["sha256"]))
+	path, size, err := downloadDeploymentPackage(ctx, sourceURL, fileName, str(packageData["sha256"]))
 	if err != nil {
 		return map[string]any{"exit_code": 1, "stdout": "", "stderr": err.Error()}
 	}
@@ -389,13 +394,13 @@ func runSoftwareInstall(payload map[string]any) map[string]any {
 	switch {
 	case runtime.GOOS == "windows" && strings.HasSuffix(strings.ToLower(path), ".msi"):
 		args := []string{"/i", path, "/qn", "/norestart"}
-		cmd = exec.Command("msiexec.exe", append(args, strings.Fields(installArgs)...)...)
+		cmd = exec.CommandContext(ctx, "msiexec.exe", append(args, strings.Fields(installArgs)...)...)
 	case runtime.GOOS == "windows":
-		cmd = exec.Command(path, strings.Fields(installArgs)...)
+		cmd = exec.CommandContext(ctx, path, strings.Fields(installArgs)...)
 	case runtime.GOOS == "darwin" && strings.HasSuffix(strings.ToLower(path), ".pkg"):
-		cmd = exec.Command("/usr/sbin/installer", "-pkg", path, "-target", "/")
+		cmd = exec.CommandContext(ctx, "/usr/sbin/installer", "-pkg", path, "-target", "/")
 	case runtime.GOOS == "linux" && strings.HasSuffix(strings.ToLower(path), ".deb"):
-		cmd = exec.Command("dpkg", "-i", path)
+		cmd = exec.CommandContext(ctx, "dpkg", "-i", path)
 	default:
 		return map[string]any{"exit_code": 2, "stdout": "", "stderr": "downloaded package format is not supported on this platform", "download_bytes": size}
 	}
@@ -406,8 +411,8 @@ func runSoftwareInstall(payload map[string]any) map[string]any {
 	}
 }
 
-func runSoftwareCommand(binary string, args []string) map[string]any {
-	cmd := exec.Command(binary, args...)
+func runSoftwareCommand(ctx context.Context, binary string, args []string) map[string]any {
+	cmd := exec.CommandContext(ctx, binary, args...)
 	code, out, errOut := runSoftwareExec(cmd)
 	return map[string]any{"exit_code": code, "stdout": out, "stderr": errOut}
 }
@@ -428,7 +433,7 @@ func runSoftwareExec(cmd *exec.Cmd) (int, string, string) {
 	return code, stdout.String(), stderr.String()
 }
 
-func downloadDeploymentPackage(sourceURL, fileName, expectedSHA256 string) (string, int64, error) {
+func downloadDeploymentPackage(ctx context.Context, sourceURL, fileName, expectedSHA256 string) (string, int64, error) {
 	parsed, err := url.Parse(sourceURL)
 	if err != nil || parsed.Scheme != "https" || parsed.Host == "" {
 		return "", 0, fmt.Errorf("package source URL must use HTTPS")
@@ -437,7 +442,7 @@ func downloadDeploymentPackage(sourceURL, fileName, expectedSHA256 string) (stri
 		return "", 0, fmt.Errorf("custom package downloads require a SHA-256 checksum")
 	}
 	client := &http.Client{Timeout: 20 * time.Minute}
-	request, err := http.NewRequest(http.MethodGet, sourceURL, nil)
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, sourceURL, nil)
 	if err != nil {
 		return "", 0, err
 	}
@@ -474,7 +479,21 @@ func downloadDeploymentPackage(sourceURL, fileName, expectedSHA256 string) (stri
 	return path, size, nil
 }
 
-func runScript(payload map[string]any) map[string]any {
+func intFromAny(value any, fallback int) int {
+	switch v := value.(type) {
+	case int:
+		if v > 0 { return v }
+	case int64:
+		if v > 0 { return int(v) }
+	case float64:
+		if v > 0 { return int(v) }
+	}
+	return fallback
+}
+
+func runScript(payload map[string]any, timeoutSeconds int) map[string]any {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeoutSeconds)*time.Second)
+	defer cancel()
 	script := str(payload["script_content"])
 	shellName := strings.ToLower(str(payload["script_shell"]))
 	if strings.TrimSpace(script) == "" {
@@ -484,19 +503,19 @@ func runScript(payload map[string]any) map[string]any {
 	switch runtime.GOOS {
 	case "windows":
 		if shellName == "cmd" {
-			cmd = exec.Command("cmd.exe", "/C", script)
+			cmd = exec.CommandContext(ctx, "cmd.exe", "/C", script)
 		} else {
-			cmd = exec.Command("powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script)
+			cmd = exec.CommandContext(ctx, "powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script)
 		}
 	case "darwin":
 		if shellName == "bash" {
-			cmd = exec.Command("/bin/bash", "-lc", script)
+			cmd = exec.CommandContext(ctx, "/bin/bash", "-lc", script)
 		} else {
-			cmd = exec.Command("/bin/zsh", "-lc", script)
+			cmd = exec.CommandContext(ctx, "/bin/zsh", "-lc", script)
 		}
 	default:
 		if shellName == "sh" {
-			cmd = exec.Command("/bin/sh", "-c", script)
+			cmd = exec.CommandContext(ctx, "/bin/sh", "-c", script)
 		} else {
 			cmd = exec.Command("/bin/bash", "-lc", script)
 		}
