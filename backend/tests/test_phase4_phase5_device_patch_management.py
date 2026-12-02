@@ -1,20 +1,90 @@
 from __future__ import annotations
 
+from datetime import datetime, timezone
+from types import SimpleNamespace
+import uuid
+
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, event
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
 
 from app.api.v1.endpoints import device_management, patch_management
+from app.core import bootstrap
+from app.core.dependencies import current_tenant_user
+from app.database.session import get_db
+from app.models.agent import Agent
+from app.models.device import Device
+from app.models.tenant import Tenant
 
 
-def _build_client() -> TestClient:
+def _build_client() -> tuple[TestClient, uuid.UUID]:
+    engine = create_engine(
+        "sqlite:///:memory:",
+        future=True,
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+
+    @event.listens_for(engine, "connect")
+    def _sqlite_functions(connection, _record):
+        connection.create_function("now", 0, lambda: datetime.now(timezone.utc).isoformat())
+        connection.create_function("gen_random_uuid", 0, lambda: str(uuid.uuid4()))
+
+    factory = sessionmaker(bind=engine, autoflush=False, autocommit=False, expire_on_commit=False)
+    bootstrap.engine = engine
+    bootstrap.SessionLocal = factory
+    bootstrap._bootstrap_metadata_for_engine().create_all(bind=engine)
+
+    tenant_id = uuid.uuid4()
+    device_id = uuid.uuid4()
+    now = datetime.now(timezone.utc)
+    db = factory()
+    db.add(Tenant(id=tenant_id, name="Patch Tenant", created_at=now))
+    db.flush()
+    db.add(Device(
+        id=device_id,
+        tenant_id=tenant_id,
+        hostname="patch-device-01",
+        status="online",
+        created_at=now,
+        last_seen=now,
+    ))
+    db.add(Agent(
+        id=uuid.uuid4(),
+        device_id=device_id,
+        tenant_id=tenant_id,
+        hostname="patch-device-01",
+        platform="linux",
+        enabled=True,
+        revoked=False,
+        quarantined=False,
+        registered_at=now,
+        last_seen=now,
+    ))
+    db.commit()
+    db.close()
+
+    def override_get_db():
+        session = factory()
+        try:
+            yield session
+        finally:
+            session.close()
+
     app = FastAPI()
     app.include_router(device_management.router, prefix="/device-management")
     app.include_router(patch_management.router, prefix="/patch-management")
-    return TestClient(app)
+    app.dependency_overrides[get_db] = override_get_db
+    app.dependency_overrides[current_tenant_user] = lambda: SimpleNamespace(
+        id=uuid.uuid4(), tenant_id=tenant_id
+    )
+    return TestClient(app), device_id
 
 
 def test_device_enrollment_approval_and_grouping_flow() -> None:
-    client = _build_client()
+    client, _device_id = _build_client()
 
     enroll = client.post(
         "/device-management/enroll",
@@ -73,7 +143,7 @@ def test_device_enrollment_approval_and_grouping_flow() -> None:
 
 
 def test_patch_management_workflow_and_compliance_reporting() -> None:
-    client = _build_client()
+    client, device_id = _build_client()
 
     scan = client.post(
         "/patch-management/scan",
@@ -92,18 +162,16 @@ def test_patch_management_workflow_and_compliance_reporting() -> None:
 
     rollout = client.post(
         "/patch-management/rollouts",
-        json={"name": "Linux Patch Rollout", "ring_id": ring.json()["id"], "device_ids": ["device-1"]},
+        json={"name": "Linux Patch Rollout", "ring_id": ring.json()["id"], "device_ids": [str(device_id)]},
     )
     assert rollout.status_code == 200
     assert rollout.json()["status"] == "planned"
 
     execute = client.post(f"/patch-management/rollouts/{rollout.json()['id']}/execute")
     assert execute.status_code == 200
-    # A rollout must not report completion when no live agent can receive it.
-    assert execute.json()["status"] == "failed"
-    assert execute.json()["dispatch"]["queued_count"] == 0
-    assert execute.json()["dispatch"]["skipped_count"] == 1
-    assert execute.json()["dispatch"]["skipped"][0]["reason"] == "agent_not_found"
+    assert execute.json()["status"] == "in_progress"
+    assert execute.json()["dispatch"]["queued_count"] == 1
+    assert execute.json()["dispatch"]["skipped_count"] == 0
 
     rollback = client.post(f"/patch-management/rollouts/{rollout.json()['id']}/rollback")
     assert rollback.status_code == 200
@@ -117,7 +185,7 @@ def test_patch_management_workflow_and_compliance_reporting() -> None:
 
 
 def test_rollout_policy_enforcement_blocks_mismatched_rings() -> None:
-    client = _build_client()
+    client, device_id = _build_client()
 
     policy = client.post(
         "/device-management/policies",
@@ -133,6 +201,6 @@ def test_rollout_policy_enforcement_blocks_mismatched_rings() -> None:
 
     rollout = client.post(
         "/patch-management/rollouts",
-        json={"name": "Blocked Rollout", "ring_id": standard_ring.json()["id"], "device_ids": ["device-2"]},
+        json={"name": "Blocked Rollout", "ring_id": standard_ring.json()["id"], "device_ids": [str(device_id)]},
     )
     assert rollout.status_code == 400
