@@ -177,6 +177,12 @@ class AgentCommandRepository:
             .values(
                 retry_count=command.retry_count + 1,
                 status=CommandStatus.PENDING.value,
+                acknowledged=False,
+                started_at=None,
+                completed_at=None,
+                stdout=None,
+                stderr=None,
+                result=None,
             )
         )
 
