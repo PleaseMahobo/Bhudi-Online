@@ -9,6 +9,7 @@ import (
 	"image"
 	"image/jpeg"
 	"net"
+	"net/http"
 	"net/url"
 	"os"
 	"runtime"
