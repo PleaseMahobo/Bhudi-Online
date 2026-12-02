@@ -47,6 +47,8 @@ def _build_client() -> TestClient:
         tenant_id=tenant_id,
         hostname="input-agent-01",
         status="online",
+        created_at=datetime.now(timezone.utc),
+        last_seen=datetime.now(timezone.utc),
     ))
     db.add(Agent(
         id=uuid.UUID(TEST_AGENT_ID),
@@ -57,6 +59,8 @@ def _build_client() -> TestClient:
         approved=True,
         enabled=True,
         enrollment_token=AGENT_TOKEN,
+        registered_at=datetime.now(timezone.utc),
+        last_seen=datetime.now(timezone.utc),
         command_timeout=300,
     ))
     db.commit()
