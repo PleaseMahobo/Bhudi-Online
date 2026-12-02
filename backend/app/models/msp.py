@@ -99,7 +99,10 @@ class Organization(Base):
     )
 
     sites: Mapped[list["Site"]] = relationship(
-        "Site", back_populates="organization", cascade="all, delete-orphan"
+        "Site",
+        back_populates="organization",
+        cascade="all, delete-orphan",
+        foreign_keys="Site.organization_id",
     )
     departments: Mapped[list["Department"]] = relationship(
         "Department", back_populates="organization", cascade="all, delete-orphan"
@@ -181,7 +184,9 @@ class Site(Base):
     )
 
     organization: Mapped["Organization"] = relationship(
-        "Organization", back_populates="sites"
+        "Organization",
+        back_populates="sites",
+        foreign_keys=[organization_id],
     )
     departments: Mapped[list["Department"]] = relationship(
         "Department", back_populates="site"
