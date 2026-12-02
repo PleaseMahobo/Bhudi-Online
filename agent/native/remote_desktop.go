@@ -50,7 +50,7 @@ func (t *desktopInputTiming) get() (string, int64) {
 	return t.lastEventID, t.lastWindowsInputAt
 }
 
-func startRemoteDesktop(serverURL, agentID string, command map[string]any) map[string]any {
+func startRemoteDesktop(serverURL, agentID, agentToken string, command map[string]any) map[string]any {
 	payload, _ := command["payload"].(map[string]any)
 	if payload == nil {
 		payload = map[string]any{}
@@ -86,7 +86,7 @@ func startRemoteDesktop(serverURL, agentID string, command map[string]any) map[s
 	}
 
 	if runtime.GOOS == "windows" && isWindowsServiceProcess() {
-		if err := launchDesktopWorker(serverURL, sessionID, sessionMode, displayProtocol, monitorIndex, inputToken); err != nil {
+		if err := launchDesktopWorker(serverURL, sessionID, sessionMode, displayProtocol, monitorIndex, inputToken, agentToken); err != nil {
 			return resultErr("failed to launch interactive desktop worker: " + err.Error())
 		}
 		return map[string]any{
@@ -106,7 +106,7 @@ func startRemoteDesktop(serverURL, agentID string, command map[string]any) map[s
 		}
 	}
 
-	go runDesktopSession(wsURL, sessionID, sessionMode, displayProtocol, monitorIndex, inputToken)
+	go runDesktopSession(wsURL, sessionID, sessionMode, displayProtocol, monitorIndex, inputToken, agentToken)
 	return map[string]any{
 		"exit_code": 0,
 		"stdout":    "started remote desktop session " + sessionID,
@@ -122,6 +122,14 @@ func startRemoteDesktop(serverURL, agentID string, command map[string]any) map[s
 			"jpeg_quality":      desktopJPEGQuality,
 		},
 	}
+}
+
+func websocketHeader(agentToken string) http.Header {
+	header := http.Header{}
+	if strings.TrimSpace(agentToken) != "" {
+		header.Set("Authorization", "Bearer "+agentToken)
+	}
+	return header
 }
 
 func inputWSURL(wsURL, token string) string {
@@ -147,13 +155,13 @@ func isTimeoutErr(err error) bool {
 	return strings.Contains(s, "timeout") || strings.Contains(s, "deadline exceeded") || strings.Contains(s, "i/o timeout")
 }
 
-func runDesktopSession(wsURL, sessionID, sessionMode, displayProtocol string, monitorIndex int, inputToken string) {
+func runDesktopSession(wsURL, sessionID, sessionMode, displayProtocol string, monitorIndex int, inputToken, agentToken string) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 
 	fmt.Println("[remote-desktop] connecting", wsURL, "monitor", monitorIndex, "console", activeConsoleSessionID())
 	dialer := websocket.Dialer{HandshakeTimeout: 20 * time.Second}
-	conn, resp, err := dialer.Dial(wsURL, nil)
+	conn, resp, err := dialer.Dial(wsURL, websocketHeader(agentToken))
 	if err != nil {
 		status := 0
 		if resp != nil {
@@ -224,7 +232,7 @@ func runDesktopSession(wsURL, sessionID, sessionMode, displayProtocol string, mo
 	inputTiming := &desktopInputTiming{}
 
 	if sessionMode == "control" {
-		go runDesktopInputChannel(inputWSURL(wsURL, inputToken), sessionID, inputToken, nativeW, nativeH, ox, oy, inputTiming, closeStop)
+		go runDesktopInputChannel(inputWSURL(wsURL, inputToken), sessionID, inputToken, agentToken, nativeW, nativeH, ox, oy, inputTiming, closeStop)
 	}
 
 	// Ping ticker keeps the link alive through proxies.
@@ -373,12 +381,12 @@ func runDesktopSession(wsURL, sessionID, sessionMode, displayProtocol string, mo
 	}
 }
 
-func runDesktopInputChannel(wsURL, sessionID, inputToken string, frameW, frameH, originX, originY int, timing *desktopInputTiming, closeSession func()) {
+func runDesktopInputChannel(wsURL, sessionID, inputToken, agentToken string, frameW, frameH, originX, originY int, timing *desktopInputTiming, closeSession func()) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 
 	dialer := websocket.Dialer{HandshakeTimeout: 20 * time.Second}
-	conn, resp, err := dialer.Dial(wsURL, nil)
+	conn, resp, err := dialer.Dial(wsURL, websocketHeader(agentToken))
 	if err != nil {
 		status := 0
 		if resp != nil {
