@@ -3,7 +3,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException
 from sqlalchemy import select
 
 from app.core.access_tiers import require_mfa_for_actions
@@ -173,11 +173,14 @@ def command_history(agent_id: str, user=Depends(current_tenant_user), db=Depends
 def agent_pending_commands(
     agent_id: str,
     agent_token: str | None = None,
+    authorization: str | None = Header(default=None),
     db=Depends(get_db),
 ):
-    # Agent-authenticated route. The dispatcher independently requires a
-    # tenant-owned canonical Device before returning queued work.
-    _require_agent_token(agent_id, agent_token)
+    # Prefer bearer auth; retain the query parameter only for old agents during
+    # the protocol transition. New native agents never send credentials in URLs.
+    scheme, _, bearer = (authorization or "").partition(" ")
+    runtime_token = bearer.strip() if scheme.lower() == "bearer" else agent_token
+    _require_agent_token(agent_id, runtime_token)
     try:
         commands = AgentDispatcher(db).get_pending_commands(uuid.UUID(agent_id))
         dispatcher = AgentDispatcher(db)
