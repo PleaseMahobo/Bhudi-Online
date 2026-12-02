@@ -98,7 +98,7 @@ def test_real_agent_e2e() -> None:
             assert history.ok, history.text
             commands = history.json()["commands"]
             completed = next(item for item in commands if item["command_id"] == command_id)
-            assert completed["status"] == "completed"
+            assert completed["status"] == "completed", f"command did not complete: {completed}; agent output: {second.stdout}\n{second.stderr}"
             assert completed["exit_code"] == 0
             assert completed["stdout"] == "BHUDI-RMM-E2E"
 
