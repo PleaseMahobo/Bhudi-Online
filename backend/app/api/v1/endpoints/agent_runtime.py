@@ -442,8 +442,11 @@ def command_result(
     authorization: str | None = Header(default=None),
     db: Session = Depends(get_db),
 ):
-    agent = _require_agent_token(agent_id, bearer_token(authorization) or agent_token, db)
+    credential = bearer_token(authorization) or agent_token
+    agent = _require_agent_token(agent_id, credential, db)
     _require_command_agent(uuid.UUID(agent_id), uuid.UUID(command_id), db)
+    command_row = db.get(AgentCommand, uuid.UUID(command_id))
+    command_payload = command_row.payload if command_row and isinstance(command_row.payload, dict) else {}
     dispatcher = AgentDispatcher(db)
     if body.exit_code == 0:
         command = dispatcher.mark_completed(
@@ -459,6 +462,28 @@ def command_result(
         key = "commands_failed"
     agent[key] = int(agent.get(key) or 0) + 1
     _persist_agents()
+
+    script_task_id = command_payload.get("script_task_id")
+    if script_task_id:
+        try:
+            from app.api.v1.endpoints.automation import TaskStateUpdate, update_task_state
+
+            update_task_state(
+                task_id=uuid.UUID(str(script_task_id)),
+                payload=TaskStateUpdate(
+                    status="succeeded" if body.exit_code == 0 else "failed",
+                    exit_code=body.exit_code,
+                    output=body.stdout,
+                    error_output=body.stderr,
+                    completed=True,
+                ),
+                agent_id=uuid.UUID(agent_id),
+                authorization=f"Bearer {credential}",
+                db=db,
+            )
+        except Exception as exc:
+            print(f"[agent-runtime] ScriptTask result synchronization failed: {exc}")
+
     return {"ok": True, "command_id": str(command.id), "status": command.status}
 
 
