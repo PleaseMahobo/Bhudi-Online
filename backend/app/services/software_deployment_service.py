@@ -12,6 +12,7 @@ from app.models.software_deployment import (
     SoftwarePackage,
 )
 from app.services.device_access_service import DeviceAccessService
+from app.services.agent_dispatcher import AgentDispatcher
 from app.schemas.software_deployment import (
     DeploymentJobCreate,
     DeploymentJobSummary,
@@ -166,14 +167,32 @@ class SoftwareDeploymentService:
                 device_id=did,
                 tenant_id=payload.tenant_id,
             )
-            self.db.add(
-                DeploymentTarget(
-                    job_id=job.id,
-                    device_id=device.id,
-                    agent_id=agent.id,
-                    hostname=device.hostname or agent.hostname,
-                    status="pending",
-                )
+            target = DeploymentTarget(
+                job_id=job.id,
+                device_id=device.id,
+                agent_id=agent.id,
+                hostname=device.hostname or agent.hostname,
+                status="pending",
+            )
+            self.db.add(target)
+            self.db.flush()
+            requested_by = None
+            if payload.created_by:
+                try:
+                    requested_by = UUID(str(payload.created_by))
+                except ValueError:
+                    requested_by = None
+            command_payload = self.agent_payload(job.id, target.id)
+            command_payload["device_id"] = str(device.id)
+            AgentDispatcher(self.db).queue_command(
+                agent_id=agent.id,
+                tenant_id=payload.tenant_id,
+                requested_by=requested_by,
+                command_type="software.install",
+                payload=command_payload,
+                priority=65,
+                timeout_seconds=pkg.timeout_seconds,
+                requires_reboot=pkg.requires_reboot,
             )
 
         self._recompute_job_counts(job)
