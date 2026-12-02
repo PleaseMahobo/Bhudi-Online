@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.database.session import SessionLocal
 from app.models.agent import Agent
+from app.models.device import Device
 from app.models.command import CommandStatus
 from app.repositories.agent_repository import AgentRepository
 from app.repositories.command_repository import CommandRepository
@@ -107,11 +108,22 @@ class CommandDispatcher:
 
         try:
 
-            agent_repo = AgentRepository(db)
-
             command_repo = CommandRepository(db)
 
-            agents = agent_repo.get_online_agents()
+            # Background delivery may operate across tenants, but every
+            # recipient must still resolve through the canonical Device link.
+            agents = (
+                db.query(Agent)
+                .join(Device, Device.id == Agent.device_id)
+                .filter(
+                    Device.tenant_id == Agent.tenant_id,
+                    Agent.enabled.is_(True),
+                    Agent.revoked.is_(False),
+                    Agent.quarantined.is_(False),
+                    Agent.status == "online",
+                )
+                .all()
+            )
 
             for agent in agents:
 
