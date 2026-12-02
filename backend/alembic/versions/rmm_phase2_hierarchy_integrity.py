@@ -56,14 +56,12 @@ def upgrade() -> None:
         "fk_devices_org_tenant_consistent",
         "devices", "organizations",
         ["organization_id", "tenant_id"], ["id", "tenant_id"],
-        ondelete="RESTRICT",
     )
     op.create_foreign_key(
         "fk_devices_site_org_tenant_consistent",
         "devices", "sites",
         ["site_id", "organization_id", "tenant_id"],
         ["id", "organization_id", "tenant_id"],
-        ondelete="RESTRICT",
     )
     op.create_check_constraint(
         "ck_devices_org_requires_tenant",
