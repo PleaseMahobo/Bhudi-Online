@@ -82,10 +82,7 @@ def _build_client() -> tuple[TestClient, uuid.UUID]:
     app.dependency_overrides[current_tenant_user] = lambda: SimpleNamespace(
         id=uuid.uuid4(), tenant_id=tenant_id
     )
-    app.dependency_overrides[require_mfa_for_actions] = lambda: SimpleNamespace(id=uuid.uuid4(), tenant_id=tenant_id)
-    # tenant context for authenticated patch operations
-    # current_tenant_user override above is shared by the patch router
-    #
+    app.dependency_overrides[require_mfa_for_actions] = lambda: SimpleNamespace(
         id=uuid.uuid4(), tenant_id=tenant_id
     )
     return TestClient(app), device_id
