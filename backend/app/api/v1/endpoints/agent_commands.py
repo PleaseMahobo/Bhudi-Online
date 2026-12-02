@@ -4,10 +4,12 @@ import secrets
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.database.session import get_db
 from app.models.agent import Agent
+from app.models.device import Device
 from app.services.agent_dispatcher import AgentDispatcher
 
 router = APIRouter(prefix="/agent", tags=["Agent Commands"])
@@ -16,8 +18,13 @@ router = APIRouter(prefix="/agent", tags=["Agent Commands"])
 def _require_agent(agent_id: uuid.UUID, agent_token: str | None, db: Session) -> Agent:
     agent = db.get(Agent, agent_id)
     stored = agent.enrollment_token if agent else None
-    if not agent or not agent.enabled or not agent_token or not stored or not secrets.compare_digest(agent_token, stored):
+    if not agent or not agent.enabled or agent.revoked or agent.quarantined or not agent_token or not stored or not secrets.compare_digest(agent_token, stored):
         raise HTTPException(status_code=401, detail="Invalid agent credentials")
+    if not agent.approved or not agent.trusted or agent.registration_state != "approved" or not agent.device_id or not agent.tenant_id:
+        raise HTTPException(status_code=403, detail="Agent is not authorized")
+    device = db.scalar(select(Device).where(Device.id == agent.device_id, Device.tenant_id == agent.tenant_id))
+    if device is None:
+        raise HTTPException(status_code=403, detail="Agent has no canonical Device")
     return agent
 
 

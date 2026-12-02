@@ -8,7 +8,7 @@ func launchDesktopWorker(serverURL, sessionID, sessionMode, displayProtocol stri
         if err != nil {
             return
         }
-        runDesktopSession(wsURL, sessionID, sessionMode, displayProtocol, monitorIndex, inputToken)
+        runDesktopSession(wsURL, sessionID, sessionMode, displayProtocol, monitorIndex, inputToken, "")
     }()
     return nil
 }

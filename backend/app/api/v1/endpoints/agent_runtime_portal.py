@@ -1,9 +1,10 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
 import uuid
+from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException
+from sqlalchemy import select
 
 from app.core.access_tiers import require_mfa_for_actions
 from app.core.dependencies import current_tenant_user
@@ -13,23 +14,37 @@ from app.api.v1.endpoints.agent_runtime import (
     RemoteDesktopBody,
     RemoteTerminalBody,
     _agents,
-    _commands,
-    _persist_agents,
     _platform_metadata,
-    _translate_command,
     _require_agent_token,
 )
-from app.services.remote_session_manager import remote_session_manager
+from app.models.agent import Agent
+from app.models.device import Device
+from app.models.agent_command import AgentCommand
+from app.models.user import User
 from app.services.agent_dispatcher import AgentDispatcher
+from app.services.device_access_service import DeviceAccessService
+from app.services.remote_access_service import RemoteAccessService
 
 router = APIRouter(prefix="/runtime", tags=["agent-runtime-portal"])
 
 
-def _tenant_agent(agent_id: str, user):
-    agent = _agents.get(agent_id)
-    if not agent or str(agent.get("tenant_id")) != str(user.tenant_id):
+def _tenant_agent(agent_id: str, user: User, db):
+    try:
+        parsed_id = uuid.UUID(agent_id)
+    except (TypeError, ValueError):
         raise HTTPException(status_code=404, detail="Agent not found")
-    return agent
+
+    _device, agent = DeviceAccessService(db).require_agent_access(user, parsed_id)
+    runtime = _agents.get(str(agent.id), {})
+    return {
+        **runtime,
+        "agent_id": str(agent.id),
+        "tenant_id": str(agent.tenant_id),
+        "hostname": agent.hostname,
+        "platform": agent.platform or runtime.get("platform"),
+        "status": agent.status,
+        "supportable": runtime.get("supportable", True),
+    }
 
 
 def _is_supportable(agent: dict) -> bool:
@@ -41,25 +56,53 @@ def _is_supportable(agent: dict) -> bool:
 
 
 @router.get("/agents")
-def list_runtime_agents(user=Depends(current_tenant_user), include_unlicensed: bool = False):
-    agents = [a for a in _agents.values() if str(a.get("tenant_id")) == str(user.tenant_id)]
-    if not include_unlicensed:
-        # Technicians only see supportable devices by default
-        agents = [a for a in agents if _is_supportable(a)]
-    return {"agents": agents, "count": len(agents)}
+def list_runtime_agents(
+    user=Depends(current_tenant_user),
+    include_unlicensed: bool = False,
+    db=Depends(get_db),
+):
+    tenant_ids = DeviceAccessService(db).authorized_tenant_ids(user)
+    if not tenant_ids:
+        return {"agents": [], "count": 0}
+    agents = db.scalars(
+        select(Agent)
+        .join(Device, (Device.id == Agent.device_id) & (Device.tenant_id == Agent.tenant_id))
+        .where(Agent.tenant_id.in_(tenant_ids))
+        .order_by(Agent.last_seen.desc())
+    ).all()
+    result = []
+    for row in agents:
+        runtime = _agents.get(str(row.id), {})
+        item = {
+            **runtime,
+            "agent_id": str(row.id),
+            "tenant_id": str(row.tenant_id),
+            "device_id": str(row.device_id),
+            "hostname": row.hostname,
+            "platform": row.platform,
+            "status": row.status,
+            "agent_version": row.agent_version,
+            "last_seen": row.last_seen.isoformat() if row.last_seen else None,
+            "registration_state": row.registration_state,
+            "approved": row.approved,
+            "trusted": row.trusted,
+        }
+        if include_unlicensed or _is_supportable(item):
+            result.append(item)
+    return {"agents": result, "count": len(result)}
 
 
 @router.get("/agents/{agent_id}")
-def agent_details(agent_id: str, user=Depends(current_tenant_user)):
-    agent = _tenant_agent(agent_id, user)
+def agent_details(agent_id: str, user=Depends(current_tenant_user), db=Depends(get_db)):
+    agent = _tenant_agent(agent_id, user, db)
     if not _is_supportable(agent):
         raise HTTPException(status_code=404, detail="Agent not found")
     return agent
 
 
 @router.get("/agents/{agent_id}/platform")
-def agent_platform(agent_id: str, user=Depends(current_tenant_user)):
-    agent = _tenant_agent(agent_id, user)
+def agent_platform(agent_id: str, user=Depends(current_tenant_user), db=Depends(get_db)):
+    agent = _tenant_agent(agent_id, user, db)
     if not _is_supportable(agent):
         raise HTTPException(status_code=404, detail="Agent not found")
     return {"agent_id": agent_id, "platform": agent.get("platform"), **_platform_metadata(agent.get("platform"))}
@@ -71,57 +114,80 @@ def create_command(
     body: CommandCreate,
     _mfa_user=Depends(require_mfa_for_actions),
     user=Depends(current_tenant_user),
+    db=Depends(get_db),
 ):
-    agent = _tenant_agent(agent_id, user)
+    agent = _tenant_agent(agent_id, user, db)
     if not _is_supportable(agent):
         raise HTTPException(status_code=403, detail="Device is not supportable under your current seat limit")
-    command_id = str(uuid.uuid4())
-    profile = _platform_metadata(agent.get("platform"))
-    cmd = {
-        "id": command_id,
-        "command_id": command_id,
-        "agent_id": agent_id,
+
+    command = AgentDispatcher(db).queue_command(
+        agent_id=uuid.UUID(agent["agent_id"]),
+        command_type="shell",
+        payload={"command": body.command, "shell": body.shell},
+        requested_by=user.id,
+        priority=50,
+        timeout_seconds=300,
+    )
+    return {
+        "id": str(command.id),
+        "command_id": str(command.id),
+        "agent_id": str(command.agent_id),
         "command": body.command,
         "shell": body.shell,
-        "status": "pending",
-        "retry_count": 0,
-        "execution_profile": {
-            **profile,
-            "platform": agent.get("platform"),
-            "translated_command": _translate_command(agent.get("platform"), body.command),
-        },
-        "created_at": datetime.now(timezone.utc).isoformat(),
+        "status": command.status,
+        "retry_count": command.retry_count,
+        "created_at": command.queued_at.isoformat() if command.queued_at else datetime.now(timezone.utc).isoformat(),
     }
-    _commands.setdefault(agent_id, []).append(cmd)
-    _persist_agents()
-    return cmd
 
 
 @router.get("/agents/{agent_id}/commands")
-def command_history(agent_id: str, user=Depends(current_tenant_user)):
-    agent = _tenant_agent(agent_id, user)
+def command_history(agent_id: str, user=Depends(current_tenant_user), db=Depends(get_db)):
+    agent = _tenant_agent(agent_id, user, db)
     if not _is_supportable(agent):
         raise HTTPException(status_code=404, detail="Agent not found")
-    return {"commands": list(reversed(_commands.get(agent_id, [])))}
+    commands = db.scalars(
+        select(AgentCommand)
+        .where(AgentCommand.agent_id == uuid.UUID(agent["agent_id"]))
+        .order_by(AgentCommand.queued_at.desc())
+    ).all()
+    return {"commands": [
+        {
+            "id": str(command.id),
+            "command_id": str(command.id),
+            "agent_id": str(command.agent_id),
+            "command_type": command.command_type,
+            "payload": command.payload,
+            "status": command.status,
+            "priority": command.priority,
+            "queued_at": command.queued_at.isoformat() if command.queued_at else None,
+            "result": command.result,
+            "stdout": command.stdout,
+            "stderr": command.stderr,
+            "exit_code": command.exit_code,
+        }
+        for command in commands
+    ]}
 
 
-# Agent polling must use the same durable SQL command queue as the production
-# portal. This exact route is intentionally kept ahead of the generic
-# /commands/{command_id} route so "pending" is never interpreted as a command id.
 @router.get("/agents/{agent_id}/commands/pending")
 def agent_pending_commands(
     agent_id: str,
     agent_token: str | None = None,
+    authorization: str | None = Header(default=None),
     db=Depends(get_db),
 ):
-    _require_agent_token(agent_id, agent_token)
-
-    commands: list[dict] = []
+    # Prefer bearer auth; retain the query parameter only for old agents during
+    # the protocol transition. New native agents never send credentials in URLs.
+    scheme, _, bearer = (authorization or "").partition(" ")
+    runtime_token = bearer.strip() if scheme.lower() == "bearer" else agent_token
+    _require_agent_token(agent_id, runtime_token)
     try:
+        commands = AgentDispatcher(db).get_pending_commands(uuid.UUID(agent_id))
         dispatcher = AgentDispatcher(db)
-        persistent = dispatcher.get_pending_commands(uuid.UUID(agent_id))
-        for command in persistent:
-            commands.append({
+        response = []
+        for command in commands:
+            dispatcher.mark_sent(command.id)
+            response.append({
                 "id": str(command.id),
                 "command_id": str(command.id),
                 "command": "",
@@ -132,30 +198,41 @@ def agent_pending_commands(
                 "priority": command.priority,
                 "timeout_seconds": command.timeout_seconds,
             })
-            dispatcher.mark_sent(command.id)
-    except Exception as exc:
+        return {"commands": response}
+    except ValueError as exc:
         db.rollback()
-        print(f"[runtime] portal persistent command poll skipped: {exc}")
-
-    # Preserve compatibility for commands that are intentionally runtime-only.
-    legacy_pending = [c for c in _commands.get(agent_id, []) if c.get("status") == "pending"]
-    for command in legacy_pending:
-        command["status"] = "dispatched"
-        commands.append(command)
-
-    _persist_agents()
-    return {"commands": commands}
+        raise HTTPException(status_code=403, detail="Agent is not attached to an authorized Device") from exc
 
 
 @router.get("/agents/{agent_id}/commands/{command_id}")
-def command_details(agent_id: str, command_id: str, user=Depends(current_tenant_user)):
-    agent = _tenant_agent(agent_id, user)
+def command_details(agent_id: str, command_id: str, user=Depends(current_tenant_user), db=Depends(get_db)):
+    agent = _tenant_agent(agent_id, user, db)
     if not _is_supportable(agent):
         raise HTTPException(status_code=404, detail="Agent not found")
-    for command in _commands.get(agent_id, []):
-        if command.get("id") == command_id or command.get("command_id") == command_id:
-            return command
-    raise HTTPException(status_code=404, detail="Command not found")
+    try:
+        command_uuid = uuid.UUID(command_id)
+    except ValueError:
+        raise HTTPException(status_code=404, detail="Command not found")
+    command = db.scalar(
+        select(AgentCommand).where(
+            AgentCommand.id == command_uuid,
+            AgentCommand.agent_id == uuid.UUID(agent["agent_id"]),
+        )
+    )
+    if command is None:
+        raise HTTPException(status_code=404, detail="Command not found")
+    return {
+        "id": str(command.id),
+        "command_id": str(command.id),
+        "agent_id": str(command.agent_id),
+        "command_type": command.command_type,
+        "payload": command.payload,
+        "status": command.status,
+        "result": command.result,
+        "stdout": command.stdout,
+        "stderr": command.stderr,
+        "exit_code": command.exit_code,
+    }
 
 
 @router.post("/remote/desktop")
@@ -163,40 +240,34 @@ def remote_desktop(
     body: RemoteDesktopBody,
     _mfa_user=Depends(require_mfa_for_actions),
     user=Depends(current_tenant_user),
+    db=Depends(get_db),
 ):
-    agent = _tenant_agent(body.agent_id, user)
+    agent = _tenant_agent(body.agent_id, user, db)
     if not _is_supportable(agent):
         raise HTTPException(status_code=403, detail="Device is not supportable under your current seat limit")
-    session = remote_session_manager.create_session(
-        agent_id=body.agent_id,
+    service = RemoteAccessService(db, user)
+    agent_id = uuid.UUID(agent["agent_id"])
+    session = service.create_interactive_session(
+        agent_id=agent_id,
         session_type="desktop",
-        metadata=body.model_dump(),
+        metadata=body.model_dump(exclude={"agent_id"}),
     )
-    command_id = str(uuid.uuid4())
-    payload = {
-        **body.model_dump(exclude={"agent_id"}),
-        "session_id": session.session_id,
-        "session_type": "desktop",
-    }
-    _commands.setdefault(body.agent_id, []).append(
-        {
-            "id": command_id,
-            "command_id": command_id,
-            "agent_id": body.agent_id,
-            "command_type": "remote.desktop.start",
-            "command": "",
-            "shell": False,
-            "payload": payload,
-            "status": "pending",
-            "retry_count": 0,
-            "created_at": datetime.now(timezone.utc).isoformat(),
-        }
+    command = service.queue_operation(
+        agent_id=agent_id,
+        operation="remote_desktop",
+        payload={
+            **body.model_dump(exclude={"agent_id"}),
+            "session_id": session.session_id,
+            "session_type": "desktop",
+        },
+        priority=90,
+        timeout_seconds=1800,
+        requested_by=user.id,
     )
-    session.command_id = command_id
-    _persist_agents()
+    service.attach_session_to_command(session.session_id, command.id)
     return {
         "session_id": session.session_id,
-        "command_id": command_id,
+        "command_id": str(command.id),
         "session_type": "desktop",
         "stream_path": f"/api/v1/remote-access/sessions/{session.session_id}/dashboard",
         "status": session.status,
@@ -208,40 +279,34 @@ def remote_terminal(
     body: RemoteTerminalBody,
     _mfa_user=Depends(require_mfa_for_actions),
     user=Depends(current_tenant_user),
+    db=Depends(get_db),
 ):
-    agent = _tenant_agent(body.agent_id, user)
+    agent = _tenant_agent(body.agent_id, user, db)
     if not _is_supportable(agent):
         raise HTTPException(status_code=403, detail="Device is not supportable under your current seat limit")
-    session = remote_session_manager.create_session(
-        agent_id=body.agent_id,
+    service = RemoteAccessService(db, user)
+    agent_id = uuid.UUID(agent["agent_id"])
+    session = service.create_interactive_session(
+        agent_id=agent_id,
         session_type="terminal",
-        metadata=body.model_dump(),
+        metadata=body.model_dump(exclude={"agent_id"}),
     )
-    command_id = str(uuid.uuid4())
-    payload = {
-        **body.model_dump(exclude={"agent_id"}),
-        "session_id": session.session_id,
-        "session_type": "terminal",
-    }
-    _commands.setdefault(body.agent_id, []).append(
-        {
-            "id": command_id,
-            "command_id": command_id,
-            "agent_id": body.agent_id,
-            "command_type": "remote.terminal.start",
-            "command": "",
-            "shell": False,
-            "payload": payload,
-            "status": "pending",
-            "retry_count": 0,
-            "created_at": datetime.now(timezone.utc).isoformat(),
-        }
+    command = service.queue_operation(
+        agent_id=agent_id,
+        operation="remote_terminal",
+        payload={
+            **body.model_dump(exclude={"agent_id"}),
+            "session_id": session.session_id,
+            "session_type": "terminal",
+        },
+        priority=80,
+        timeout_seconds=1800,
+        requested_by=user.id,
     )
-    session.command_id = command_id
-    _persist_agents()
+    service.attach_session_to_command(session.session_id, command.id)
     return {
         "session_id": session.session_id,
-        "command_id": command_id,
+        "command_id": str(command.id),
         "session_type": "terminal",
         "stream_path": f"/api/v1/remote-access/sessions/{session.session_id}/dashboard",
         "status": session.status,
