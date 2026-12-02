@@ -15,6 +15,7 @@ from app.models.agent_command import AgentCommand
 from app.models.device import Device
 from app.models.user import User
 from app.state import device_state
+from app.services import device_service
 from app.services.agent_dispatcher import AgentDispatcher
 from app.services.device_access_service import DeviceAccessService
 
@@ -54,7 +55,7 @@ def _status_from_last_seen(last_seen: Any, explicit: str | None = None) -> str:
 
 def _normalize_row(raw: dict[str, Any]) -> dict[str, Any]:
     device_id = str(raw.get("device_id") or raw.get("id") or "")
-    agent_id = str(raw.get("agent_id") or raw.get("id") or "")
+    agent_id = str(raw.get("agent_id") or "")
     last_seen = raw.get("last_seen")
     if hasattr(last_seen, "isoformat"):
         last_seen_s = last_seen.isoformat()
