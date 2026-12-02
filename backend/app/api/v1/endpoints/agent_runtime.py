@@ -182,13 +182,18 @@ def _sync_enterprise_agent(agent: dict[str, Any], db: Session) -> None:
 
 @router.post("/enroll", response_model=EnrollResponse)
 def enroll(req: EnrollRequest, db: Session=Depends(get_db)):
-    tenant_id=None
-    if req.enrollment_secret:
-        persistent, token, tenant_id=AgentEnrollmentService(db).enroll_agent(enrollment_secret=req.enrollment_secret, hostname=req.hostname, agent_version=req.agent_version, platform=req.platform, machine_guid=req.machine_guid); agent_id=str(persistent.id)
-    else: agent_id=str(uuid.uuid4()); token=str(uuid.uuid4())
+    if not req.enrollment_secret:
+        raise HTTPException(status_code=401, detail="Tenant enrollment credential required")
+    persistent, token, tenant_id = AgentEnrollmentService(db).enroll_agent(
+        enrollment_secret=req.enrollment_secret,
+        hostname=req.hostname,
+        agent_version=req.agent_version,
+        platform=req.platform,
+        machine_guid=req.machine_guid,
+    )
+    agent_id = str(persistent.id)
     _agents[agent_id]={"agent_id":agent_id,"agent_token":token,"hostname":req.hostname,"agent_version":req.agent_version,"platform":req.platform,"platform_metadata":_platform_metadata(req.platform),"tenant_id":str(tenant_id) if tenant_id else None,"status":"online","registered_at":datetime.now(timezone.utc).isoformat(),"last_seen":datetime.now(timezone.utc).isoformat(),"cpu_percent":None,"memory_percent":None,"disk_percent":None,"ip_address":None,"temperature_c":None,"smart_status":None,"smart_details":None,"health_score":100,"commands_completed":0,"commands_failed":0}
     _commands[agent_id]=[]; device_state.register_device(agent_id); device_state.devices[agent_id]["hostname"]=req.hostname; device_state.devices[agent_id]["tenant_id"]=str(tenant_id) if tenant_id else None
-    if not req.enrollment_secret: _sync_enterprise_agent(_agents[agent_id], db)
     _persist_agents(); return EnrollResponse(agent_id=agent_id, agent_token=token)
 @router.post("/heartbeat")
 def heartbeat(req: HeartbeatRequest, authorization: str | None = Header(default=None), db: Session=Depends(get_db)):
@@ -483,12 +488,48 @@ async def agent_stream(
 
 
 @router.post("/remote/desktop")
-def remote_desktop(body:RemoteDesktopBody,_user:User=Depends(require_mfa_for_actions)):
-    agent=_agents.get(body.agent_id)
-    if not agent: raise HTTPException(status_code=404,detail="Agent not found")
-    session=remote_session_manager.create_session(agent_id=body.agent_id,session_type="desktop",metadata=body.model_dump()); return {"session_id":session.session_id,"session_type":"desktop","stream_path":f"/api/v1/remote-access/sessions/{session.session_id}/dashboard","status":session.status}
+def remote_desktop(
+    body: RemoteDesktopBody,
+    _user: User = Depends(require_mfa_for_actions),
+    db: Session = Depends(get_db),
+):
+    if _user.tenant_id is None:
+        raise HTTPException(status_code=403, detail="Tenant association required")
+    DeviceAccessService(db).get_device_for_agent(
+        agent_id=uuid.UUID(body.agent_id),
+        tenant_id=_user.tenant_id,
+    )
+    metadata = {**body.model_dump(), "tenant_id": str(_user.tenant_id)}
+    session = remote_session_manager.create_session(
+        agent_id=body.agent_id, session_type="desktop", metadata=metadata
+    )
+    return {
+        "session_id": session.session_id,
+        "session_type": "desktop",
+        "stream_path": f"/api/v1/remote-access/sessions/{session.session_id}/dashboard",
+        "status": session.status,
+    }
+
+
 @router.post("/remote/terminal")
-def remote_terminal(body:RemoteTerminalBody,_user:User=Depends(require_mfa_for_actions)):
-    agent=_agents.get(body.agent_id)
-    if not agent: raise HTTPException(status_code=404,detail="Agent not found")
-    session=remote_session_manager.create_session(agent_id=body.agent_id,session_type="terminal",metadata=body.model_dump()); return {"session_id":session.session_id,"session_type":"terminal","stream_path":f"/api/v1/remote-access/sessions/{session.session_id}/dashboard","status":session.status}
+def remote_terminal(
+    body: RemoteTerminalBody,
+    _user: User = Depends(require_mfa_for_actions),
+    db: Session = Depends(get_db),
+):
+    if _user.tenant_id is None:
+        raise HTTPException(status_code=403, detail="Tenant association required")
+    DeviceAccessService(db).get_device_for_agent(
+        agent_id=uuid.UUID(body.agent_id),
+        tenant_id=_user.tenant_id,
+    )
+    metadata = {**body.model_dump(), "tenant_id": str(_user.tenant_id)}
+    session = remote_session_manager.create_session(
+        agent_id=body.agent_id, session_type="terminal", metadata=metadata
+    )
+    return {
+        "session_id": session.session_id,
+        "session_type": "terminal",
+        "stream_path": f"/api/v1/remote-access/sessions/{session.session_id}/dashboard",
+        "status": session.status,
+    }
