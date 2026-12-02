@@ -3,10 +3,14 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models.agent_command import AgentCommand
+from app.models.agent import Agent
+from app.models.device import Device
 from app.services.agent_dispatcher import AgentDispatcher
+from app.services.device_access_service import DeviceAccessService
 from app.services.remote_session_manager import RemoteSessionState, remote_session_manager
 
 
@@ -29,6 +33,7 @@ class RemoteAccessService:
     def __init__(self, db: Session):
         self.db = db
         self.dispatcher = AgentDispatcher(db)
+        self.device_access = DeviceAccessService(db)
 
     def list_capabilities(self) -> list[dict[str, Any]]:
         return [
@@ -104,21 +109,34 @@ class RemoteAccessService:
         self,
         *,
         agent_id: uuid.UUID,
+        tenant_id: uuid.UUID,
         session_type: str,
         metadata: dict[str, Any] | None = None,
         session_id: str | None = None,
         command_id: uuid.UUID | None = None,
     ) -> RemoteSessionState:
+        self.device_access.get_device_for_agent(agent_id=agent_id, tenant_id=tenant_id)
+        session_metadata = {**(metadata or {}), "tenant_id": str(tenant_id)}
         return remote_session_manager.create_session(
             agent_id=agent_id,
             session_type=session_type,
-            metadata=metadata,
+            metadata=session_metadata,
             session_id=session_id,
             command_id=command_id,
         )
 
     def get_session(self, session_id: uuid.UUID | str) -> RemoteSessionState | None:
         return remote_session_manager.get_session(session_id)
+
+    def get_session_for_tenant(self, session_id: uuid.UUID | str, tenant_id: uuid.UUID) -> RemoteSessionState | None:
+        session = self.get_session(session_id)
+        if session is None or session.metadata.get("tenant_id") != str(tenant_id):
+            return None
+        try:
+            self.device_access.get_device_for_agent(agent_id=uuid.UUID(session.agent_id), tenant_id=tenant_id)
+        except Exception:
+            return None
+        return session
 
     def attach_session_to_command(self, session_id: uuid.UUID | str, command_id: uuid.UUID) -> RemoteSessionState | None:
         return remote_session_manager.attach_command(session_id, command_id)
@@ -127,6 +145,7 @@ class RemoteAccessService:
         self,
         *,
         agent_id: uuid.UUID,
+        tenant_id: uuid.UUID,
         operation: str,
         payload: dict[str, Any],
         priority: int,
@@ -134,8 +153,11 @@ class RemoteAccessService:
         requested_by: uuid.UUID | None = None,
         requires_reboot: bool = False,
     ) -> AgentCommand:
+        device, authorized_agent = self.device_access.get_device_for_agent(agent_id=agent_id, tenant_id=tenant_id)
+        # Dispatch only to the Agent currently attached to the authorized Device.
+        agent_id = authorized_agent.id
         command_type = REMOTE_ACCESS_COMMAND_TYPES[operation]
-        enriched_payload = {"operation": operation, **payload}
+        enriched_payload = {"operation": operation, "device_id": str(device.id), **payload}
         if operation == "remote_desktop":
             session_id = enriched_payload.get("session_id")
             input_token = remote_session_manager.get_input_token(session_id) if session_id else None
@@ -151,8 +173,13 @@ class RemoteAccessService:
             requires_reboot=requires_reboot,
         )
 
-    def get_operation(self, command_id: uuid.UUID) -> AgentCommand | None:
-        return self.db.get(AgentCommand, command_id)
+    def get_operation(self, command_id: uuid.UUID, tenant_id: uuid.UUID) -> AgentCommand | None:
+        return self.db.scalar(
+            select(AgentCommand)
+            .join(AgentCommand.agent)
+            .join(Agent.device)
+            .where(AgentCommand.id == command_id, Device.tenant_id == tenant_id)
+        )
 
     def is_remote_access_command(self, command: AgentCommand) -> bool:
         return command.command_type in set(REMOTE_ACCESS_COMMAND_TYPES.values())
