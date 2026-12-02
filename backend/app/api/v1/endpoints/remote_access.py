@@ -225,7 +225,6 @@ def open_remote_desktop(
     command = service.queue_operation(
         agent_id=payload.agent_id,
         tenant_id=_user.tenant_id,
-        tenant_id=_user.tenant_id,
         operation="remote_desktop",
         payload={
             **payload.model_dump(exclude={"agent_id"}),
@@ -250,6 +249,7 @@ def open_remote_terminal(
     if payload.interactive:
         session = service.create_interactive_session(
             agent_id=payload.agent_id,
+            tenant_id=_user.tenant_id,
             session_type="terminal",
             metadata=request_payload,
         )
