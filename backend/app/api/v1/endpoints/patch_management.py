@@ -114,8 +114,8 @@ def execute_rollout(
     """
     Queue patch_scan and/or patch_install on each device in the rollout.
 
-    device_ids may be agent UUID, agent_uuid, ManagedDevice UUID, or hostname.
-    Agents poll /api/v1/agent/{id}/commands and run the native Windows Update runner.
+    device_ids must be canonical Device UUIDs owned by one authorized tenant.
+    The control plane resolves the current trusted Agent attached to each Device.
     """
     opts = body or PatchRolloutExecuteRequest()
     try:
@@ -149,10 +149,13 @@ def rollback_rollout(
     service: DeviceManagementService = Depends(_service),
     user=Depends(current_tenant_user),
 ) -> PatchRolloutResponse:
-    rollout = service.rollback_rollout(
-        UUID(rollout_id),
-        authorized_tenant_ids=DeviceAccessService(service.db).authorized_tenant_ids(user),
-    )
+    try:
+        rollout = service.rollback_rollout(
+            UUID(rollout_id),
+            authorized_tenant_ids=DeviceAccessService(service.db).authorized_tenant_ids(user),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail="rollout_not_found") from exc
     if rollout is None:
         raise HTTPException(status_code=404, detail="rollout_not_found")
     return PatchRolloutResponse(
