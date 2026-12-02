@@ -8,7 +8,8 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from app.api.v1.endpoints import device_assignment
+from app.api.v1.endpoints import device_assignment, remote_access
+from app.services.remote_session_manager import remote_session_manager
 from app.core import bootstrap
 from app.core.dependencies import require_tenant_user
 from app.database.session import get_db
@@ -59,7 +60,7 @@ def _client():
     agent = Agent(
         id=uuid.uuid4(), device_id=device_id, tenant_id=tenant.id,
         organization_id=organization.id, site_id=site.id,
-        hostname="managed-device", enabled=True,
+        hostname="managed-device", enabled=True, enrollment_token="agent-test-secret",
     )
     db.add_all([device, agent])
     db.commit()
@@ -80,6 +81,7 @@ def _client():
     user = User(id=uuid.uuid4(), email="assignment@example.com", tenant_id=tenant.id, active=True)
     app = FastAPI()
     app.include_router(device_assignment.router)
+    app.include_router(remote_access.router)
     app.dependency_overrides[get_db] = override_db
     app.dependency_overrides[require_tenant_user] = lambda: user
     return TestClient(app), factory, ids
@@ -118,3 +120,35 @@ def test_assignment_rejects_foreign_tenant_organization_and_site() -> None:
     assert org_response.status_code == 404
     assert site_response.status_code == 404
 
+
+
+
+def test_agent_remote_websocket_requires_device_bound_authorization() -> None:
+    client, _, ids = _client()
+    session = remote_session_manager.create_session(
+        agent_id=ids["device"],
+        session_type="desktop",
+        metadata={"tenant_id": str(ids["tenant"])},
+    )
+    with client.websocket_connect(
+        f"/remote-access/sessions/{session.session_id}/agent/{ids['device']}",
+        headers={"Authorization": "Bearer agent-test-secret"},
+    ) as websocket:
+        attached = websocket.receive_json()
+        assert attached["type"] == "session_attached"
+
+
+def test_agent_remote_websocket_rejects_missing_credentials() -> None:
+    client, _, ids = _client()
+    session = remote_session_manager.create_session(
+        agent_id=ids["device"],
+        session_type="desktop",
+        metadata={"tenant_id": str(ids["tenant"])},
+    )
+    try:
+        with client.websocket_connect(
+            f"/remote-access/sessions/{session.session_id}/agent/{ids['device']}"
+        ):
+            raise AssertionError("Unauthenticated Agent WebSocket was accepted")
+    except Exception as exc:
+        assert "4401" in str(exc) or getattr(exc, "code", None) == 4401
