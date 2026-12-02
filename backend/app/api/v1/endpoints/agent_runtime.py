@@ -428,7 +428,7 @@ def acknowledge_command(
 ):
     _require_agent_token(agent_id, bearer_token(authorization) or agent_token, db)
     _require_command_agent(uuid.UUID(agent_id), uuid.UUID(command_id), db)
-    command = AgentDispatcher(db).mark_sent(uuid.UUID(command_id))
+    command = AgentDispatcher(db).mark_running(uuid.UUID(command_id))
     return {"acknowledged": True, "status": command.status}
 
 
