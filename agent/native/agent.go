@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -106,31 +107,53 @@ func runAgent(cfg runConfig) {
 	}
 }
 
+var commandSlots = make(chan struct{}, 4)
+
 func cycle(client *http.Client, server string, ident *identity) error {
 	if err := sendHeartbeat(client, server, *ident); err != nil {
 		return err
 	}
-	// Commands are polled only through the agent-authenticated runtime endpoint.
-	// Do not call the legacy /api/v1/agents/... enterprise routes; they are not
-	// agent polling endpoints and produced repeated HTTP 405 noise.
+	// Polling and execution are decoupled: a long patch/script/install must not
+	// block the next heartbeat. The server leaves work queued until we ACK it.
 	cmds, err := pollCommands(client, server, *ident)
 	if err != nil {
 		return err
 	}
-	for _, c := range cmds {
-		result := executeEnterpriseCommand(server, *ident, map[string]any{
-			"command_id":   c.CommandID,
-			"command":      c.Command,
-			"shell":        c.Shell,
-			"command_type": c.CommandType,
-			"payload":      c.Payload,
-		})
-		code, _ := result["exit_code"].(int)
-		out := str(result["stdout"])
-		errOut := str(result["stderr"])
-		_ = postResult(client, server, *ident, c.CommandID, code, out, errOut)
+	for _, item := range cmds {
+		select {
+		case commandSlots <- struct{}{}:
+		default:
+			// Leave this command queued on the server; another heartbeat will
+			// poll it after an execution slot becomes available.
+			continue
+		}
+		if err := acknowledgeCommand(client, server, *ident, item.CommandID); err != nil {
+			<-commandSlots
+			continue
+		}
+		go func(c commandItem) {
+			defer func() { <-commandSlots }()
+			result := executeEnterpriseCommand(server, *ident, map[string]any{
+				"command_id": c.CommandID,
+				"command": c.Command,
+				"shell": c.Shell,
+				"command_type": c.CommandType,
+				"payload": c.Payload,
+			})
+			code, _ := result["exit_code"].(int)
+			out := str(result["stdout"])
+			errOut := str(result["stderr"])
+			if err := postResult(client, server, *ident, c.CommandID, code, out, errOut); err != nil {
+				fmt.Printf("[command] result report failed id=%s: %v\n", c.CommandID, err)
+			}
+		}(item)
 	}
 	return nil
+}
+
+func acknowledgeCommand(client *http.Client, server string, ident identity, commandID string) error {
+	url := fmt.Sprintf("%s/api/v1/runtime/agents/%s/commands/%s/ack", server, ident.AgentID, commandID)
+	return postJSONAuthClient(client, url, map[string]any{"status": "running"}, ident.AgentToken, nil)
 }
 
 func str(v any) string {
