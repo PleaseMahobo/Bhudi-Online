@@ -15,6 +15,14 @@ depends_on = None
 
 
 def upgrade() -> None:
+    # Tenant-scope automation history before exposing it through the control plane.
+    op.add_column("automation_log", sa.Column("tenant_id", sa.String(length=36), nullable=True))
+    op.create_foreign_key(
+        "fk_automation_log_tenant_id_tenants",
+        "automation_log", "tenants", ["tenant_id"], ["id"], ondelete="CASCADE",
+    )
+    op.create_index("ix_automation_log_tenant_id", "automation_log", ["tenant_id"])
+
     # Add candidate keys required by PostgreSQL composite foreign keys.
     op.create_unique_constraint(
         "uq_organizations_id_tenant_id", "organizations", ["id", "tenant_id"]
@@ -95,6 +103,9 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    op.drop_index("ix_automation_log_tenant_id", table_name="automation_log")
+    op.drop_constraint("fk_automation_log_tenant_id_tenants", "automation_log", type_="foreignkey")
+    op.drop_column("automation_log", "tenant_id")
     op.drop_constraint("ck_devices_site_requires_org_tenant", "devices", type_="check")
     op.drop_constraint("ck_devices_org_requires_tenant", "devices", type_="check")
     op.drop_constraint("fk_devices_site_org_tenant_consistent", "devices", type_="foreignkey")
