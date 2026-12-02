@@ -42,7 +42,7 @@ def queue_command(
             agent_id=request.agent_id,
             command_type=request.command_type.strip().lower(),
             payload=normalized_payload,
-            requested_by=request.requested_by or getattr(_user, "id", None),
+            requested_by=_user.id,
             priority=request.priority,
             timeout_seconds=request.timeout_seconds,
             requires_reboot=request.requires_reboot,
