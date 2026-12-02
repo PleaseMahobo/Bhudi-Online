@@ -1,8 +1,9 @@
-"""Run the real Bhudi agent process against a live HTTP runtime server."""
+"""Run the real Bhudi Python Agent against a tenant-scoped runtime server."""
 from __future__ import annotations
 
 import json
 import os
+import secrets
 import subprocess
 import sys
 import tempfile
@@ -29,7 +30,7 @@ def wait_for_health() -> None:
     raise AssertionError("E2E server did not become healthy")
 
 
-def run_agent(identity_path: Path) -> subprocess.CompletedProcess[str]:
+def run_agent(identity_path: Path, enrollment_secret: str) -> subprocess.CompletedProcess[str]:
     env = os.environ.copy()
     env.update(
         {
@@ -39,6 +40,7 @@ def run_agent(identity_path: Path) -> subprocess.CompletedProcess[str]:
             "BHUDI_HOSTNAME": "bhudi-ci-agent",
             "BHUDI_IDENTITY_PATH": str(identity_path),
             "BHUDI_CONFIG_PATH": str(identity_path.with_name("agent_config.json")),
+            "BHUDI_ENROLL_SECRET": enrollment_secret,
         }
     )
     return subprocess.run(
@@ -53,8 +55,10 @@ def run_agent(identity_path: Path) -> subprocess.CompletedProcess[str]:
 
 
 def test_real_agent_e2e() -> None:
+    enrollment_secret = secrets.token_urlsafe(32)
     server_env = os.environ.copy()
     server_env["PYTHONPATH"] = str(ROOT / "backend")
+    server_env["BHUDI_E2E_ENROLL_SECRET"] = enrollment_secret
     server = subprocess.Popen(
         [sys.executable, "-m", "uvicorn", "agent.e2e_test_server:app", "--host", "127.0.0.1", "--port", "8765"],
         cwd=ROOT,
@@ -68,7 +72,7 @@ def test_real_agent_e2e() -> None:
         with tempfile.TemporaryDirectory(prefix="bhudi-agent-e2e-") as tmp:
             identity = Path(tmp) / "agent_identity.json"
 
-            first = run_agent(identity)
+            first = run_agent(identity, enrollment_secret)
             assert first.returncode == 0, first.stdout + first.stderr
             assert identity.exists(), "real agent did not persist enrollment identity"
             enrolled = json.loads(identity.read_text(encoding="utf-8"))
@@ -87,7 +91,7 @@ def test_real_agent_e2e() -> None:
             assert command.status_code == 200, command.text
             command_id = command.json()["command_id"]
 
-            second = run_agent(identity)
+            second = run_agent(identity, enrollment_secret)
             assert second.returncode == 0, second.stdout + second.stderr
 
             history = requests.get(f"{API}/runtime/agents/{agent_id}/commands", timeout=5)
