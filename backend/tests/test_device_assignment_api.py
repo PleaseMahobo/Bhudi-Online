@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import uuid
+from datetime import datetime, timezone
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -33,8 +34,8 @@ def _client():
     bootstrap._bootstrap_metadata_for_engine().create_all(bind=engine)
 
     db = factory()
-    tenant = Tenant(name="Assignment Tenant")
-    other_tenant = Tenant(name="Other Tenant")
+    tenant = Tenant(name="Assignment Tenant", created_at=datetime.now(timezone.utc))
+    other_tenant = Tenant(name="Other Tenant", created_at=datetime.now(timezone.utc))
     db.add_all([tenant, other_tenant])
     db.flush()
     organization = Organization(
@@ -55,13 +56,13 @@ def _client():
     device_id = uuid.uuid4()
     device = Device(
         id=device_id, tenant_id=tenant.id, organization_id=organization.id,
-        site_id=site.id, hostname="managed-device", status="online",
+        site_id=site.id, hostname="managed-device", status="online", created_at=datetime.now(timezone.utc), last_seen=datetime.now(timezone.utc),
     )
     agent_id = uuid.uuid4()
     agent = Agent(
         id=agent_id, device_id=device_id, tenant_id=tenant.id,
         organization_id=organization.id, site_id=site.id,
-        hostname="managed-device", enabled=True, enrollment_token="agent-test-secret",
+        hostname="managed-device", enabled=True, enrollment_token="agent-test-secret", registered_at=datetime.now(timezone.utc), last_seen=datetime.now(timezone.utc),
     )
     db.add_all([device, agent])
     db.commit()
