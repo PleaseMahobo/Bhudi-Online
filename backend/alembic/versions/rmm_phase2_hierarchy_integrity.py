@@ -66,6 +66,11 @@ def upgrade() -> None:
         ondelete="RESTRICT",
     )
     op.create_check_constraint(
+        "ck_devices_org_requires_tenant",
+        "devices",
+        "organization_id IS NULL OR tenant_id IS NOT NULL",
+    )
+    op.create_check_constraint(
         "ck_devices_site_requires_org_tenant",
         "devices",
         "site_id IS NULL OR (organization_id IS NOT NULL AND tenant_id IS NOT NULL)",
@@ -74,6 +79,7 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     op.drop_constraint("ck_devices_site_requires_org_tenant", "devices", type_="check")
+    op.drop_constraint("ck_devices_org_requires_tenant", "devices", type_="check")
     op.drop_constraint("fk_devices_site_org_tenant_consistent", "devices", type_="foreignkey")
     op.drop_constraint("fk_devices_org_tenant_consistent", "devices", type_="foreignkey")
     op.drop_constraint("uq_sites_id_org_tenant", "sites", type_="unique")
