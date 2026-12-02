@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"crypto/sha256"
+	"net/url"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -339,7 +340,6 @@ func runSoftwareInstall(payload map[string]any) map[string]any {
 		return map[string]any{"exit_code": 2, "stdout": "", "stderr": "deployment package metadata is missing"}
 	}
 	action := strings.ToLower(str(payload["action"]))
-	packageType := strings.ToLower(str(packageData["package_type"]))
 	wingetID := str(packageData["winget_id"])
 	chocoID := str(packageData["choco_id"])
 	installArgs := str(packageData["install_args"])
