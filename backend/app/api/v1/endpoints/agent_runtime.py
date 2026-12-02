@@ -4,7 +4,7 @@ import json, os, secrets, uuid
 from datetime import datetime, timezone
 from pathlib import Path as _Path
 from typing import Any
-from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, Header, HTTPException, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from app.core.access_tiers import require_mfa_for_actions
