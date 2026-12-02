@@ -55,6 +55,7 @@ def _test_app(*, device_id: uuid.UUID, incident: bool = False):
     ))
     db.add(Agent(
         id=agent_id,
+        agent_uuid=uuid.uuid4(),
         device_id=device_id,
         tenant_id=tenant_id,
         hostname="automation-device",
