@@ -9,7 +9,7 @@ from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from app.api.v1.endpoints import agent_runtime, agent_runtime_portal
+from app.api.v1.endpoints import agent_runtime, agent_runtime_portal, software_deployment
 from app.core import bootstrap
 from app.core.access_tiers import require_mfa_for_actions
 from app.core.dependencies import require_tenant_user
@@ -61,6 +61,7 @@ def build_agent_test_client() -> tuple[TestClient, str]:
     app = FastAPI()
     app.include_router(agent_runtime_portal.router)
     app.include_router(agent_runtime.router)
+    app.include_router(software_deployment.router)
     app.dependency_overrides[get_db] = override_db
     app.dependency_overrides[require_tenant_user] = lambda: user
     app.dependency_overrides[require_mfa_for_actions] = lambda: user
