@@ -14,7 +14,6 @@ from app.models.agent import Agent
 from app.models.agent_command import AgentCommand
 from app.models.device import Device
 from app.models.user import User
-from app.state import device_state
 from app.services import device_service
 from app.services.agent_dispatcher import AgentDispatcher
 from app.services.device_access_service import DeviceAccessService
@@ -227,15 +226,6 @@ def list_devices_unified(
     for row in _runtime_agents(tenant_id, db) if db is not None else []:
         _merge_row(by_id, row)
 
-    try:
-        for d in device_state.get_devices():
-            raw_tenant = d.get("tenant_id")
-            if not raw_tenant or str(raw_tenant) != str(tenant_id):
-                continue
-            row = _normalize_row({**d, "source": d.get("source") or "memory"})
-            _merge_row(by_id, row)
-    except Exception as exc:
-        print(f"[devices] memory list failed: {exc}")
 
     if db is not None:
         try:
