@@ -43,7 +43,7 @@ type enrollResp struct {
 
 type heartbeatReq struct {
 	AgentID       string   `json:"agent_id"`
-	AgentToken    string   `json:"agent_token"`
+	AgentToken    string   `json:"-"`
 	Status        string   `json:"status"`
 	CPUPercent    *float64 `json:"cpu_percent"`
 	MemoryPercent *float64 `json:"memory_percent"`
@@ -266,7 +266,7 @@ func sendHeartbeat(client *http.Client, server string, ident identity) error {
 		Hostname:      &host,
 	}
 	var raw map[string]any
-	if err := postJSONClient(client, server+"/api/v1/runtime/heartbeat", req, &raw); err != nil {
+	if err := postJSONAuthClient(client, server+"/api/v1/runtime/heartbeat", req, ident.AgentToken, &raw); err != nil {
 		return err
 	}
 	pending, _ := raw["pending_commands"].(float64)
@@ -275,11 +275,13 @@ func sendHeartbeat(client *http.Client, server string, ident identity) error {
 }
 
 func pollCommands(client *http.Client, server string, ident identity) ([]commandItem, error) {
-	// Agent polling uses the agent-authenticated pending endpoint. The generic
-	// /commands endpoint is a portal/history endpoint and may require a user
-	// session, which caused a healthy agent to receive a misleading HTTP 401.
-	url := fmt.Sprintf("%s/api/v1/runtime/agents/%s/commands/pending?agent_token=%s", server, ident.AgentID, ident.AgentToken)
-	res, err := client.Get(url)
+	url := fmt.Sprintf("%s/api/v1/runtime/agents/%s/commands/pending", server, ident.AgentID)
+	req, err := http.NewRequest(http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+ident.AgentToken)
+	res, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -298,15 +300,9 @@ func pollCommands(client *http.Client, server string, ident identity) ([]command
 }
 
 func postResult(client *http.Client, server string, ident identity, commandID string, exitCode int, stdout, stderr string) error {
-	url := fmt.Sprintf("%s/api/v1/runtime/agents/%s/commands/%s/result?agent_token=%s", server, ident.AgentID, commandID, ident.AgentToken)
+	url := fmt.Sprintf("%s/api/v1/runtime/agents/%s/commands/%s/result", server, ident.AgentID, commandID)
 	body := map[string]any{"exit_code": exitCode, "stdout": stdout, "stderr": stderr}
-	b, _ := json.Marshal(body)
-	res, err := client.Post(url, "application/json", bytes.NewReader(b))
-	if err != nil {
-		return err
-	}
-	defer res.Body.Close()
-	return nil
+	return postJSONAuthClient(client, url, body, ident.AgentToken, nil)
 }
 
 func runShell(command string, shell bool) (int, string, string) {
@@ -332,6 +328,32 @@ func runShell(command string, shell bool) (int, string, string) {
 		}
 	}
 	return code, stdout.String(), stderr.String()
+}
+
+func postJSONAuthClient(client *http.Client, url string, in any, token string, out any) error {
+	b, err := json.Marshal(in)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(b))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+token)
+	res, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	body, _ := io.ReadAll(res.Body)
+	if res.StatusCode >= 300 {
+		return fmt.Errorf("HTTP %d: %s", res.StatusCode, string(body))
+	}
+	if out == nil || len(body) == 0 {
+		return nil
+	}
+	return json.Unmarshal(body, out)
 }
 
 func postJSON(url string, in any, out any) error {
