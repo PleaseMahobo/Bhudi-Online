@@ -29,7 +29,14 @@ class AgentEnrollmentService:
 
     def create(self, tenant_id: uuid.UUID) -> tuple[str, AgentEnrollment]:
         raw = secrets.token_urlsafe(32)
-        record = AgentEnrollment(id=uuid.uuid4(), tenant_id=tenant_id, token_hash=self._hash(raw), expires_at=None)
+        record = AgentEnrollment(
+            id=uuid.uuid4(),
+            tenant_id=tenant_id,
+            token_hash=self._hash(raw),
+            expires_at=None,
+            revoked=False,
+            created_at=datetime.now(timezone.utc),
+        )
         self.db.add(record)
         self.db.commit()
         self.db.refresh(record)
