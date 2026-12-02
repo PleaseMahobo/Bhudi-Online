@@ -408,8 +408,11 @@ func runSoftwareExec(cmd *exec.Cmd) (int, string, string) {
 
 func downloadDeploymentPackage(sourceURL, fileName, expectedSHA256 string) (string, int64, error) {
 	parsed, err := url.Parse(sourceURL)
-	if err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Host == "" {
-		return "", 0, fmt.Errorf("package source URL must be HTTP or HTTPS")
+	if err != nil || parsed.Scheme != "https" || parsed.Host == "" {
+		return "", 0, fmt.Errorf("package source URL must use HTTPS")
+	}
+	if strings.TrimSpace(expectedSHA256) == "" {
+		return "", 0, fmt.Errorf("custom package downloads require a SHA-256 checksum")
 	}
 	client := &http.Client{Timeout: 20 * time.Minute}
 	request, err := http.NewRequest(http.MethodGet, sourceURL, nil)
