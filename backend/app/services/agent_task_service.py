@@ -45,7 +45,7 @@ class AgentTaskService:
                 Agent.enabled.is_(True),
                 Agent.revoked.is_(False),
                 Agent.quarantined.is_(False),
-                AgentCommand.status == CommandStatus.QUEUED,
+                AgentCommand.status == CommandStatus.PENDING,
             )
             .order_by(
                 AgentCommand.priority.desc(),
