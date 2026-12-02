@@ -1,0 +1,80 @@
+"""Enforce tenant/organization/site consistency for canonical Devices.
+
+Revision ID: rmm_phase2_hierarchy_integrity
+Revises: rmm_phase1_org_site_device_agent
+"""
+from typing import Sequence, Union
+
+from alembic import op
+import sqlalchemy as sa
+
+revision: str = "rmm_phase2_hierarchy_integrity"
+down_revision: Union[str, Sequence[str], None] = "rmm_phase1_org_site_device_agent"
+branch_labels = None
+depends_on = None
+
+
+def upgrade() -> None:
+    # Add candidate keys required by PostgreSQL composite foreign keys.
+    op.create_unique_constraint(
+        "uq_organizations_id_tenant_id", "organizations", ["id", "tenant_id"]
+    )
+    op.create_unique_constraint(
+        "uq_sites_id_org_tenant", "sites", ["id", "organization_id", "tenant_id"]
+    )
+
+    # Refuse to install constraints over inconsistent historical data. This
+    # forces a reviewed reconciliation instead of silently moving ownership.
+    op.execute("""
+        DO $$
+        BEGIN
+          IF EXISTS (
+            SELECT 1 FROM devices d
+            LEFT JOIN organizations o ON o.id = d.organization_id
+            WHERE d.organization_id IS NOT NULL
+              AND (o.id IS NULL OR o.tenant_id IS DISTINCT FROM d.tenant_id)
+          ) THEN
+            RAISE EXCEPTION 'RMM hierarchy preflight failed: Device organization tenant mismatch';
+          END IF;
+          IF EXISTS (
+            SELECT 1 FROM devices d
+            LEFT JOIN sites s ON s.id = d.site_id
+            WHERE d.site_id IS NOT NULL
+              AND (
+                d.organization_id IS NULL OR s.id IS NULL
+                OR s.organization_id IS DISTINCT FROM d.organization_id
+                OR s.tenant_id IS DISTINCT FROM d.tenant_id
+              )
+          ) THEN
+            RAISE EXCEPTION 'RMM hierarchy preflight failed: Device Site/Organization/Tenant mismatch';
+          END IF;
+        END
+        $$;
+    """)
+
+    op.create_foreign_key(
+        "fk_devices_org_tenant_consistent",
+        "devices", "organizations",
+        ["organization_id", "tenant_id"], ["id", "tenant_id"],
+        ondelete="RESTRICT",
+    )
+    op.create_foreign_key(
+        "fk_devices_site_org_tenant_consistent",
+        "devices", "sites",
+        ["site_id", "organization_id", "tenant_id"],
+        ["id", "organization_id", "tenant_id"],
+        ondelete="RESTRICT",
+    )
+    op.create_check_constraint(
+        "ck_devices_site_requires_org_tenant",
+        "devices",
+        "site_id IS NULL OR (organization_id IS NOT NULL AND tenant_id IS NOT NULL)",
+    )
+
+
+def downgrade() -> None:
+    op.drop_constraint("ck_devices_site_requires_org_tenant", "devices", type_="check")
+    op.drop_constraint("fk_devices_site_org_tenant_consistent", "devices", type_="foreignkey")
+    op.drop_constraint("fk_devices_org_tenant_consistent", "devices", type_="foreignkey")
+    op.drop_constraint("uq_sites_id_org_tenant", "sites", type_="unique")
+    op.drop_constraint("uq_organizations_id_tenant_id", "organizations", type_="unique")
