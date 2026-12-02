@@ -267,16 +267,30 @@ def command_result(agent_id:str,command_id:str,body:CommandResult,agent_token:st
         dispatcher=AgentDispatcher(db); command=dispatcher.mark_completed(uuid.UUID(command_id),{"exit_code":body.exit_code,"stdout":body.stdout,"stderr":body.stderr}); key="commands_completed" if body.exit_code==0 else "commands_failed"; agent[key]=int(agent.get(key) or 0)+1; _persist_agents(); return {"ok":True,"command_id":str(command.id),"status":command.status}
     except Exception: db.rollback(); raise HTTPException(status_code=404,detail="Command not found")
 @router.websocket("/agents/{agent_id}/stream")
-async def agent_stream(websocket:WebSocket,agent_id:str,agent_token:str|None=None):
-    agent=_agents.get(agent_id); stored_token=agent.get("agent_token") if agent else None
-    if not agent or not agent_token or not stored_token or not secrets.compare_digest(agent_token,stored_token): await websocket.close(code=4401); return
+async def agent_stream(
+    websocket: WebSocket,
+    agent_id: str,
+    db: Session = Depends(get_db),
+):
+    # Agent credentials are accepted only in the Authorization header; query
+    # strings are routinely retained by proxies and access logs.
+    token = bearer_token(websocket.headers.get("authorization"))
+    try:
+        _require_agent_token(agent_id, token, db)
+    except HTTPException:
+        await websocket.close(code=4401)
+        return
     await websocket.accept()
     try:
-        await websocket.send_json({"event":"connected","agent_id":agent_id})
+        await websocket.send_json({"event": "connected", "agent_id": agent_id})
         while True:
-            message=await websocket.receive_text()
-            if message.lower() in {"ping","heartbeat"}: await websocket.send_json({"event":"pong","agent_id":agent_id})
-    except WebSocketDisconnect: return
+            message = await websocket.receive_text()
+            if message.lower() in {"ping", "heartbeat"}:
+                await websocket.send_json({"event": "pong", "agent_id": agent_id})
+    except WebSocketDisconnect:
+        return
+
+
 @router.post("/remote/desktop")
 def remote_desktop(body:RemoteDesktopBody,_user:User=Depends(require_mfa_for_actions)):
     agent=_agents.get(body.agent_id)
