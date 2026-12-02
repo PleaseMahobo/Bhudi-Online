@@ -264,13 +264,13 @@ class DeviceManagementService:
         action: str = "install",
         payload: dict[str, Any] | None = None,
         requested_by: UUID | None = None,
-        authorized_tenant_ids: set[UUID],
+        authorized_tenant_ids: set[UUID] | None = None,
     ) -> tuple[PatchRollout | None, dict[str, Any]]:
         rollout = self.db.get(PatchRollout, rollout_id)
         if rollout is None:
             return None, {}
         rollout_devices, rollout_tenant_id = self._resolve_rollout_devices(
-            rollout, authorized_tenant_ids
+            rollout, authorized_tenant_ids or set()
         )
 
         action_norm = (action or "install").strip().lower()
