@@ -8,6 +8,8 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.database.session import get_db
+from app.core.dependencies import current_tenant_user
+from app.services.device_access_service import DeviceAccessService
 from app.schemas.device_management import PatchRingResponse, PatchRolloutResponse
 from app.services.device_management_service import DeviceManagementService
 
@@ -48,7 +50,7 @@ def _service(db: Session = Depends(get_db)) -> DeviceManagementService:
 
 
 @router.post("/scan")
-def scan_for_updates(payload: PatchScanRequest) -> dict[str, Any]:
+def scan_for_updates(payload: PatchScanRequest, user=Depends(current_tenant_user)) -> dict[str, Any]:
     """
     Legacy stub endpoint (package list only).
     Prefer rollout execute with action=scan so agents run real Windows Update COM scans.
@@ -67,15 +69,29 @@ def scan_for_updates(payload: PatchScanRequest) -> dict[str, Any]:
 
 
 @router.post("/rings", response_model=PatchRingResponse)
-def create_ring(payload: PatchRingRequest, service: DeviceManagementService = Depends(_service)) -> PatchRingResponse:
+def create_ring(
+    payload: PatchRingRequest,
+    service: DeviceManagementService = Depends(_service),
+    user=Depends(current_tenant_user),
+) -> PatchRingResponse:
     ring = service.create_patch_ring(name=payload.name, tier=payload.tier)
     return PatchRingResponse(id=ring.id, name=ring.name, tier=ring.tier)
 
 
 @router.post("/rollouts", response_model=PatchRolloutResponse)
-def create_rollout(payload: PatchRolloutRequest, service: DeviceManagementService = Depends(_service)) -> PatchRolloutResponse:
+def create_rollout(
+    payload: PatchRolloutRequest,
+    service: DeviceManagementService = Depends(_service),
+    user=Depends(current_tenant_user),
+) -> PatchRolloutResponse:
+    authorized_tenant_ids = DeviceAccessService(service.db).authorized_tenant_ids(user)
     try:
-        rollout = service.create_rollout(name=payload.name, ring_id=UUID(payload.ring_id), device_ids=payload.device_ids)
+        rollout = service.create_rollout(
+            name=payload.name,
+            ring_id=UUID(payload.ring_id),
+            device_ids=payload.device_ids,
+            authorized_tenant_ids=authorized_tenant_ids,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return PatchRolloutResponse(
@@ -93,6 +109,7 @@ def execute_rollout(
     rollout_id: str,
     body: PatchRolloutExecuteRequest | None = None,
     service: DeviceManagementService = Depends(_service),
+    user=Depends(current_tenant_user),
 ) -> dict[str, Any]:
     """
     Queue patch_scan and/or patch_install on each device in the rollout.
@@ -106,6 +123,8 @@ def execute_rollout(
             UUID(rollout_id),
             action=opts.action,
             payload=opts.payload,
+            requested_by=user.id,
+            authorized_tenant_ids=DeviceAccessService(service.db).authorized_tenant_ids(user),
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -125,8 +144,15 @@ def execute_rollout(
 
 
 @router.post("/rollouts/{rollout_id}/rollback", response_model=PatchRolloutResponse)
-def rollback_rollout(rollout_id: str, service: DeviceManagementService = Depends(_service)) -> PatchRolloutResponse:
-    rollout = service.rollback_rollout(UUID(rollout_id))
+def rollback_rollout(
+    rollout_id: str,
+    service: DeviceManagementService = Depends(_service),
+    user=Depends(current_tenant_user),
+) -> PatchRolloutResponse:
+    rollout = service.rollback_rollout(
+        UUID(rollout_id),
+        authorized_tenant_ids=DeviceAccessService(service.db).authorized_tenant_ids(user),
+    )
     if rollout is None:
         raise HTTPException(status_code=404, detail="rollout_not_found")
     return PatchRolloutResponse(
@@ -140,5 +166,10 @@ def rollback_rollout(rollout_id: str, service: DeviceManagementService = Depends
 
 
 @router.get("/compliance")
-def compliance_report(service: DeviceManagementService = Depends(_service)) -> dict[str, Any]:
-    return service.compliance_summary()
+def compliance_report(
+    service: DeviceManagementService = Depends(_service),
+    user=Depends(current_tenant_user),
+) -> dict[str, Any]:
+    return service.compliance_summary(
+        DeviceAccessService(service.db).authorized_tenant_ids(user)
+    )
