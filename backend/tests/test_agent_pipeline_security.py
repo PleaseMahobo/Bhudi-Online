@@ -1,19 +1,17 @@
 from __future__ import annotations
 
-from fastapi import FastAPI
-from fastapi.testclient import TestClient
-
-from app.api.v1.endpoints import agent_runtime
-from app.core.access_tiers import require_mfa_for_actions
+from rmm_test_utils import build_agent_test_client
 
 
 def test_agent_command_callbacks_reject_missing_or_invalid_tokens() -> None:
-    app = FastAPI()
-    app.include_router(agent_runtime.router)
-    app.dependency_overrides[require_mfa_for_actions] = lambda: object()
-    client = TestClient(app)
+    client, secret = build_agent_test_client()
 
-    identity = client.post("/runtime/enroll", json={"hostname": "secure-agent", "platform": "linux"}).json()
+    identity_response = client.post(
+        "/runtime/enroll",
+        json={"hostname": "secure-agent", "platform": "linux", "enrollment_secret": secret},
+    )
+    assert identity_response.status_code == 200, identity_response.text
+    identity = identity_response.json()
     agent_id = identity["agent_id"]
     command = client.post(f"/runtime/agents/{agent_id}/commands", json={"command": "echo secure"}).json()
     command_id = command["command_id"]
@@ -25,12 +23,13 @@ def test_agent_command_callbacks_reject_missing_or_invalid_tokens() -> None:
 
 
 def test_agent_auth_does_not_enumerate_agent_ids() -> None:
-    app = FastAPI()
-    app.include_router(agent_runtime.router)
-    client = TestClient(app)
-
-    identity = client.post("/runtime/enroll", json={"hostname": "enumeration-test", "platform": "linux"}).json()
-    agent_id = identity["agent_id"]
+    client, secret = build_agent_test_client()
+    identity_response = client.post(
+        "/runtime/enroll",
+        json={"hostname": "enumeration-test", "platform": "linux", "enrollment_secret": secret},
+    )
+    assert identity_response.status_code == 200, identity_response.text
+    agent_id = identity_response.json()["agent_id"]
     wrong_token = "definitely-not-the-agent-token"
     unknown_agent_id = "00000000-0000-0000-0000-000000000000"
 
