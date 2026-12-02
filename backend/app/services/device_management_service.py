@@ -228,10 +228,10 @@ class DeviceManagementService:
         self,
         rollout_id: UUID,
         *,
+        tenant_id: UUID,
         action: str = "install",
         payload: dict[str, Any] | None = None,
         requested_by: UUID | None = None,
-        tenant_id: UUID,
     ) -> tuple[PatchRollout | None, dict[str, Any]]:
         rollout = self.db.get(PatchRollout, rollout_id)
         if rollout is None:
