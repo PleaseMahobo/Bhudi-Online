@@ -18,6 +18,7 @@ from app.api.v1.endpoints.agent_runtime import (
     _require_agent_token,
 )
 from app.models.agent import Agent
+from app.models.device import Device
 from app.models.agent_command import AgentCommand
 from app.models.user import User
 from app.services.agent_dispatcher import AgentDispatcher
@@ -64,10 +65,10 @@ def list_runtime_agents(
     if not tenant_ids:
         return {"agents": [], "count": 0}
     agents = db.scalars(
-        select(Agent).where(
-            Agent.tenant_id.in_(tenant_ids),
-            Agent.device_id.is_not(None),
-        ).order_by(Agent.last_seen.desc())
+        select(Agent)
+        .join(Device, (Device.id == Agent.device_id) & (Device.tenant_id == Agent.tenant_id))
+        .where(Agent.tenant_id.in_(tenant_ids))
+        .order_by(Agent.last_seen.desc())
     ).all()
     result = []
     for row in agents:
