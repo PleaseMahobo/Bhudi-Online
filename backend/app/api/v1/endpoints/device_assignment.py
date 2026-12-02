@@ -52,6 +52,11 @@ def assign_device(
     requested_org_id = body.organization_id if "organization_id" in fields else device.organization_id
     requested_site_id = body.site_id if "site_id" in fields else device.site_id
 
+    # An explicit Organization change (including unassignment) without a
+    # matching Site clears the previous Site before validation.
+    if "organization_id" in fields and requested_org_id != device.organization_id and "site_id" not in fields:
+        requested_site_id = None
+
     organization = None
     site = None
 
@@ -79,12 +84,6 @@ def assign_device(
         )
         if organization is None:
             raise HTTPException(status_code=404, detail="Organization not found")
-
-    # Reassigning an Organization without supplying a Site clears the old
-    # Site. A Site is never silently carried across Organizations.
-    if "organization_id" in fields and requested_org_id != device.organization_id and "site_id" not in fields:
-        requested_site_id = None
-        site = None
 
     if requested_org_id is None and requested_site_id is not None:
         raise HTTPException(status_code=422, detail="A Site requires an Organization")
