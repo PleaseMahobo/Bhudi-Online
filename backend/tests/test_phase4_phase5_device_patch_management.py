@@ -15,7 +15,6 @@ from app.core import bootstrap
 from app.core.dependencies import current_tenant_user
 from app.core.access_tiers import require_mfa_for_actions
 from app.database.session import get_db
-from app.core.access_tiers import require_mfa_for_actions
 from app.models.agent import Agent
 from app.models.device import Device
 from app.models.tenant import Tenant
