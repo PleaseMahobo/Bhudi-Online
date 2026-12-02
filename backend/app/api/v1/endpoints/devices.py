@@ -1,4 +1,4 @@
-"""Tenant-scoped device listing + status for dashboard (DB agents + runtime)."""
+"""Tenant-scoped canonical Device inventory and operations."""
 from __future__ import annotations
 
 from datetime import datetime, timezone
@@ -6,14 +6,16 @@ from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy.orm import Session
+from sqlalchemy import select
+from sqlalchemy.orm import Session, joinedload
 
-from app.core.dependencies import get_current_user
+from app.core.dependencies import current_tenant_user
 from app.database.session import get_db
-from app.models.agent import Agent
+from app.models.agent_command import AgentCommand
+from app.models.device import Device
 from app.models.user import User
-from app.state import device_state
-from app.services import device_service
+from app.services.agent_dispatcher import AgentDispatcher
+from app.services.device_access_service import DeviceAccessService
 
 router = APIRouter()
 
@@ -25,13 +27,12 @@ def _parse_seen(value: Any) -> datetime | None:
     if value is None:
         return None
     if isinstance(value, datetime):
-        if value.tzinfo is None:
-            return value.replace(tzinfo=timezone.utc)
-        return value
+        return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
     if isinstance(value, str):
         try:
-            return datetime.fromisoformat(value.replace("Z", "+00:00"))
-        except Exception:
+            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            return parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None else parsed
+        except ValueError:
             return None
     return None
 
@@ -40,8 +41,7 @@ def _status_from_last_seen(last_seen: Any, explicit: str | None = None) -> str:
     seen = _parse_seen(last_seen)
     if seen is None:
         return (explicit or "unknown").lower()
-    now = datetime.now(timezone.utc)
-    age = (now - seen).total_seconds()
+    age = (datetime.now(timezone.utc) - seen).total_seconds()
     if age <= ONLINE_SECS:
         return "online"
     if age <= OVERDUE_SECS:
@@ -49,338 +49,181 @@ def _status_from_last_seen(last_seen: Any, explicit: str | None = None) -> str:
     return "overdue"
 
 
-def _normalize_row(raw: dict[str, Any]) -> dict[str, Any]:
-    agent_id = str(raw.get("agent_id") or raw.get("id") or raw.get("device_id") or "")
-    last_seen = raw.get("last_seen")
-    if hasattr(last_seen, "isoformat"):
-        last_seen_s = last_seen.isoformat()
-    else:
-        last_seen_s = last_seen
-    status = _status_from_last_seen(last_seen, raw.get("status"))
-    health_score = raw.get("health_score")
-    try:
-        health_score = int(health_score) if health_score is not None else None
-    except Exception:
-        health_score = None
-    grade = raw.get("health_grade")
-    if grade is None and health_score is not None:
-        if health_score >= 90:
-            grade = "A"
-        elif health_score >= 80:
-            grade = "B"
-        elif health_score >= 70:
-            grade = "C"
-        elif health_score >= 60:
-            grade = "D"
-        else:
-            grade = "F"
+def _device_payload(device: Device) -> dict[str, Any]:
+    agent = device.agent
+    last_seen = (agent.last_heartbeat or agent.last_seen) if agent is not None else device.last_seen
+    status = _status_from_last_seen(last_seen, agent.status if agent is not None else device.status)
+    health_score = agent.health_score if agent is not None else device.health_score
+    grade = None
+    if health_score is not None:
+        grade = "A" if health_score >= 90 else "B" if health_score >= 80 else "C" if health_score >= 70 else "D" if health_score >= 60 else "F"
+
     return {
-        "id": agent_id,
-        "device_id": agent_id,
-        "agent_id": agent_id,
-        "hostname": raw.get("hostname") or raw.get("name") or agent_id or "Unknown",
-        "name": raw.get("name") or raw.get("hostname"),
+        "id": str(device.id),
+        "device_id": str(device.id),
+        "agent_id": str(agent.id) if agent is not None else None,
+        "tenant_id": str(device.tenant_id) if device.tenant_id else None,
+        "hostname": device.hostname or (agent.hostname if agent is not None else None) or "Unknown",
+        "name": device.hostname,
         "status": status,
         "online": status == "online",
-        "platform": raw.get("platform"),
-        "agent_version": raw.get("agent_version") or raw.get("version"),
-        "ip_address": raw.get("ip_address") or raw.get("ip"),
-        "cpu_percent": raw.get("cpu_percent"),
-        "memory_percent": raw.get("memory_percent"),
-        "disk_percent": raw.get("disk_percent"),
-        "temperature_c": raw.get("temperature_c"),
-        "smart_status": raw.get("smart_status"),
+        "platform": agent.platform if agent is not None else None,
+        "agent_version": (agent.agent_version if agent is not None else None) or device.agent_version,
+        "ip_address": (agent.ip_address if agent is not None else None) or device.ip_address or device.ip,
+        "cpu_percent": device.cpu,
+        "memory_percent": device.ram,
+        "disk_percent": device.disk,
         "health_score": health_score,
         "health_grade": grade,
-        "consecutive_misses": raw.get("consecutive_misses"),
-        "last_seen": last_seen_s,
-        "source": raw.get("source") or "unknown",
-        "enabled": raw.get("enabled"),
-        "organization_id": str(raw["organization_id"]) if raw.get("organization_id") else None,
-        "organization_name": raw.get("organization_name"),
-        "site_id": str(raw["site_id"]) if raw.get("site_id") else None,
-        "site_name": raw.get("site_name"),
+        "last_seen": last_seen.isoformat() if last_seen is not None else None,
+        "source": "canonical_device",
+        "enabled": agent.enabled if agent is not None else None,
+        "organization_id": str(device.organization_id) if device.organization_id else None,
+        "organization_name": device.organization.name if device.organization is not None else None,
+        "site_id": str(device.site_id) if device.site_id else None,
+        "site_name": device.site.name if device.site is not None else None,
     }
 
 
-def _merge_row(by_id: dict[str, dict[str, Any]], row: dict[str, Any]) -> None:
-    rid = row.get("id") or ""
-    if not rid:
-        return
-    if rid not in by_id:
-        by_id[rid] = row
-        return
-    for k, v in row.items():
-        if by_id[rid].get(k) in (None, "", "unknown") and v not in (None, ""):
-            by_id[rid][k] = v
-    by_id[rid]["status"] = _status_from_last_seen(
-        by_id[rid].get("last_seen"), by_id[rid].get("status")
+def list_devices_unified(db: Session, tenant_ids: set[UUID]) -> dict[str, Any]:
+    if not tenant_ids:
+        return {
+            "devices": [],
+            "count": 0,
+            "counts": {"online": 0, "offline": 0, "overdue": 0, "unknown": 0},
+        }
+
+    rows = db.scalars(
+        select(Device)
+        .options(
+            joinedload(Device.agent),
+            joinedload(Device.organization),
+            joinedload(Device.site),
+        )
+        .where(Device.tenant_id.in_(tenant_ids))
+        .order_by(Device.hostname.asc())
+    ).unique().all()
+
+    devices = [_device_payload(device) for device in rows]
+    devices.sort(
+        key=lambda item: (
+            0 if item["status"] == "online" else 1,
+            str(item.get("hostname") or "").lower(),
+        )
     )
-    by_id[rid]["online"] = by_id[rid]["status"] == "online"
-
-
-def _runtime_agents(tenant_id: UUID) -> list[dict[str, Any]]:
-    try:
-        from app.api.v1.endpoints import agent_runtime
-
-        agents = getattr(agent_runtime, "_agents", {}) or {}
-        out = []
-        for a in agents.values():
-            raw_tenant = a.get("tenant_id")
-            if not raw_tenant or str(raw_tenant) != str(tenant_id):
-                continue
-            row = dict(a)
-            row["source"] = "runtime"
-            row["id"] = a.get("agent_id")
-            row["device_id"] = a.get("agent_id")
-            out.append(_normalize_row(row))
-        return out
-    except Exception as exc:
-        print(f"[devices] runtime agents unavailable: {exc}")
-        return []
-
-
-def _sql_agents(db: Session, tenant_id: UUID) -> list[dict[str, Any]]:
-    """Persistent enterprise Agent rows (survive worker restarts)."""
-    try:
-        rows = (
-            db.query(Agent)
-            .filter(Agent.tenant_id == tenant_id)
-            .filter(Agent.revoked.is_(False))
-            .order_by(Agent.last_seen.desc().nullslast())
-            .all()
-        )
-    except Exception as exp:
-        print(f"[devices] SQL Agent list failed: {exp}")
-        return []
-
-    out: list[dict[str, Any]] = []
-    for a in rows:
-        out.append(
-            _normalize_row(
-                {
-                    "id": str(a.id),
-                    "agent_id": str(a.id),
-                    "hostname": a.hostname,
-                    "status": a.status,
-                    "platform": a.platform,
-                    "agent_version": a.agent_version,
-                    "last_seen": a.last_seen or a.last_heartbeat,
-                    "enabled": a.enabled,
-                    "health_score": getattr(a, "health_score", None),
-                    "source": "agent_db",
-                }
-            )
-        )
-    return out
+    counts = {"online": 0, "offline": 0, "overdue": 0, "unknown": 0}
+    for device in devices:
+        status = device.get("status") or "unknown"
+        counts[status] = counts.get(status, 0) + 1
+    return {"devices": devices, "count": len(devices), "counts": counts}
 
 
 @router.get("/status")
 def device_status(
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(current_tenant_user),
     db: Session = Depends(get_db),
 ):
-    return list_devices_unified(db, current_user.tenant_id)
+    tenant_ids = DeviceAccessService(db).authorized_tenant_ids(current_user)
+    return list_devices_unified(db, tenant_ids)
 
 
 @router.get("/")
 def list_devices(
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(current_tenant_user),
 ):
-    if current_user.tenant_id is None:
-        raise HTTPException(status_code=403, detail="Tenant context required")
-    return list_devices_unified(db, current_user.tenant_id)
-
-
-def list_devices_unified(
-    db: Session | None = None,
-    tenant_id: UUID | None = None,
-) -> dict[str, Any]:
-    if tenant_id is None:
-        return {"devices": [], "count": 0, "counts": {"online": 0, "offline": 0, "overdue": 0, "unknown": 0}}
-
-    by_id: dict[str, dict[str, Any]] = {}
-
-    if db is not None:
-        for row in _sql_agents(db, tenant_id):
-            _merge_row(by_id, row)
-
-    for row in _runtime_agents(tenant_id):
-        _merge_row(by_id, row)
-
-    try:
-        for d in device_state.get_devices():
-            raw_tenant = d.get("tenant_id")
-            if not raw_tenant or str(raw_tenant) != str(tenant_id):
-                continue
-            row = _normalize_row({**d, "source": d.get("source") or "memory"})
-            _merge_row(by_id, row)
-    except Exception as exc:
-        print(f"[devices] memory list failed: {exc}")
-
-    if db is not None:
-        try:
-            rows = device_service.get_devices(db, tenant_id=tenant_id)
-            for d in rows:
-                rid = str(getattr(d, "id", "") or "")
-                row = _normalize_row(
-                    {
-                        "id": rid,
-                        "device_id": rid,
-                        "hostname": getattr(d, "hostname", None),
-                        "status": getattr(d, "status", None),
-                        "ip": getattr(d, "ip", None),
-                        "last_seen": getattr(d, "last_seen", None),
-                        "cpu_percent": getattr(d, "cpu", None),
-                        "memory_percent": getattr(d, "ram", None),
-                        "disk_percent": getattr(d, "disk", None),
-                        "health_score": getattr(d, "health_score", None),
-                        "consecutive_misses": getattr(d, "consecutive_misses", None),
-                        "source": "db",
-                        "organization_id": getattr(d, "organization_id", None),
-                        "site_id": getattr(d, "site_id", None),
-                    }
-                )
-                _merge_row(by_id, row)
-        except Exception as exp:
-            print(f"[devices] DB Device list failed: {exp}")
-
-    devices = sorted(
-        by_id.values(),
-        key=lambda r: (0 if r.get("status") == "online" else 1, str(r.get("hostname") or "").lower()),
-    )
-    counts = {"online": 0, "offline": 0, "overdue": 0, "unknown": 0}
-    for d in devices:
-        s = d.get("status") or "unknown"
-        counts[s] = counts.get(s, 0) + 1
-
-    return {"devices": devices, "count": len(devices), "counts": counts}
-
-
-def _find_agent(device_id: str, tenant_id: UUID) -> dict[str, Any] | None:
-    try:
-        from app.api.v1.endpoints import agent_runtime
-
-        agents = getattr(agent_runtime, "_agents", {}) or {}
-        for a in agents.values():
-            if not a.get("tenant_id") or str(a.get("tenant_id")) != str(tenant_id):
-                continue
-            if str(a.get("agent_id")) == device_id or str(a.get("hostname")) == device_id:
-                return a
-    except Exception:
-        pass
-    for d in device_state.get_devices():
-        if str(d.get("tenant_id")) != str(tenant_id):
-            continue
-        if str(d.get("device_id") or d.get("id")) == device_id:
-            return d
-    return None
+    tenant_ids = DeviceAccessService(db).authorized_tenant_ids(current_user)
+    return list_devices_unified(db, tenant_ids)
 
 
 @router.get("/{device_id}")
 def get_device(
-    device_id: str,
+    device_id: UUID,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(current_tenant_user),
 ):
-    if current_user.tenant_id is None:
-        raise HTTPException(status_code=403, detail="Tenant context required")
-    unified = list_devices_unified(db, current_user.tenant_id)
-    for d in unified["devices"]:
-        if d.get("id") == device_id or d.get("hostname") == device_id:
-            return d
-    raise HTTPException(status_code=404, detail="Device not found")
+    device = DeviceAccessService(db).get_device(current_user, device_id)
+    db.refresh(device)
+    return _device_payload(device)
 
 
 @router.post("/{device_id}/inventory/{kind}")
 def request_inventory(
-    device_id: str,
+    device_id: UUID,
     kind: str,
-    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(current_tenant_user),
 ):
-    if current_user.tenant_id is None:
-        raise HTTPException(status_code=403, detail="Tenant context required")
     kind = kind.lower().strip()
     if kind not in ("processes", "software"):
-        raise HTTPException(400, "kind must be processes or software")
+        raise HTTPException(status_code=400, detail="kind must be processes or software")
 
-    agent = _find_agent(device_id, current_user.tenant_id)
-    if not agent:
-        raise HTTPException(404, "Agent not found — device must be enrolled and online")
-
-    agent_id = str(agent.get("agent_id") or device_id)
-    platform = str(agent.get("platform") or "").lower()
+    access = DeviceAccessService(db)
+    device = access.get_device(current_user, device_id)
+    agent = access.get_agent_for_device(device)
+    platform = (agent.platform or "").lower()
 
     if kind == "processes":
-        if "win" in platform:
-            cmd = "tasklist /fo csv /nh"
-        else:
-            cmd = "ps -eo pid,user,%cpu,%mem,comm --sort=-%cpu | head -80"
+        command = "tasklist /fo csv /nh" if "win" in platform else "ps -eo pid,user,%cpu,%mem,comm --sort=-%cpu | head -80"
+    elif "win" in platform:
+        command = (
+            "powershell -NoProfile -Command "
+            '"Get-ItemProperty HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\* '
+            ", HKLM:\\Software\\Wow6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\* "
+            "| Select-Object DisplayName, DisplayVersion | Where-Object DisplayName | "
+            'ConvertTo-Csv -NoTypeInformation"'
+        )
+    elif "darwin" in platform or "macos" in platform:
+        command = "ls /Applications | head -100"
     else:
-        if "win" in platform:
-            cmd = (
-                "powershell -NoProfile -Command "
-                '"Get-ItemProperty HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\* '
-                ", HKLM:\\Software\\Wow6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\* "
-                "| Select-Object DisplayName, DisplayVersion | Where-Object DisplayName | "
-                'ConvertTo-Csv -NoTypeInformation"'
-            )
-        elif "darwin" in platform or "macos" in platform:
-            cmd = "ls /Applications | head -100"
-        else:
-            cmd = "dpkg-query -W -f='${Package}\\t${Version}\\n' 2>/dev/null | head -100 || rpm -qa | head -100"
+        command = "dpkg-query -W -f='\u0024{Package}\\t\u0024{Version}\\n' 2>/dev/null | head -100 || rpm -qa | head -100"
 
-    try:
-        from app.api.v1.endpoints import agent_runtime
-
-        if agent_id not in agent_runtime._agents:
-            raise HTTPException(404, "Runtime agent not found")
-        body = agent_runtime.CommandCreate(command=cmd, shell=True)
-        result = agent_runtime.create_command(agent_id, body)
-        return {
-            "accepted": True,
-            "command_id": result.get("command_id") or result.get("id"),
-            "kind": kind,
-            "command": cmd,
-            "agent_id": agent_id,
-        }
-    except HTTPException:
-        raise
-    except Exception as exc:
-        raise HTTPException(500, f"Failed to queue inventory: {exc}") from exc
+    queued = AgentDispatcher(db).queue_command(
+        agent_id=agent.id,
+        command_type="shell",
+        payload={"command": command, "shell": True, "inventory_kind": kind, "device_id": str(device.id)},
+        requested_by=current_user.id,
+        priority=50,
+        timeout_seconds=300,
+    )
+    return {
+        "accepted": True,
+        "device_id": str(device.id),
+        "agent_id": str(agent.id),
+        "command_id": str(queued.id),
+        "kind": kind,
+        "status": queued.status,
+    }
 
 
 @router.get("/{device_id}/commands/{command_id}")
 def get_device_command(
-    device_id: str,
-    command_id: str,
-    current_user: User = Depends(get_current_user),
+    device_id: UUID,
+    command_id: UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(current_tenant_user),
 ):
-    if current_user.tenant_id is None:
-        raise HTTPException(status_code=403, detail="Tenant context required")
-    try:
-        from app.api.v1.endpoints import agent_runtime
-
-        agent = _find_agent(device_id, current_user.tenant_id)
-        if not agent:
-            raise HTTPException(404, "Device not found")
-        agent_id = str(agent.get("agent_id") or device_id)
-        for c in agent_runtime._commands.get(agent_id, []):
-            if c.get("command_id") == command_id or c.get("id") == command_id:
-                return {
-                    "command_id": command_id,
-                    "status": c.get("status"),
-                    "command": c.get("command"),
-                    "result": {
-                        "exit_code": c.get("exit_code"),
-                        "stdout": c.get("stdout"),
-                        "stderr": c.get("stderr"),
-                    },
-                    "finished_at": c.get("finished_at"),
-                }
-    except HTTPException:
-        raise
-    except Exception as exc:
-        raise HTTPException(500, str(exc)) from exc
-    raise HTTPException(404, "Command not found")
+    access = DeviceAccessService(db)
+    device = access.get_device(current_user, device_id)
+    agent = access.get_agent_for_device(device)
+    command = db.scalar(
+        select(AgentCommand).where(
+            AgentCommand.id == command_id,
+            AgentCommand.agent_id == agent.id,
+        )
+    )
+    if command is None:
+        raise HTTPException(status_code=404, detail="Command not found")
+    return {
+        "device_id": str(device.id),
+        "agent_id": str(agent.id),
+        "command_id": str(command.id),
+        "status": command.status,
+        "command_type": command.command_type,
+        "payload": command.payload,
+        "result": command.result,
+        "stdout": command.stdout,
+        "stderr": command.stderr,
+        "exit_code": command.exit_code,
+        "finished_at": command.completed_at.isoformat() if command.completed_at else None,
+    }
