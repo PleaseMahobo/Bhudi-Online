@@ -9,6 +9,7 @@ import (
 	"image"
 	"image/jpeg"
 	"net"
+	"net/http"
 	"net/url"
 	"os"
 	"runtime"
@@ -50,7 +51,7 @@ func (t *desktopInputTiming) get() (string, int64) {
 	return t.lastEventID, t.lastWindowsInputAt
 }
 
-func startRemoteDesktop(serverURL, agentID string, command map[string]any) map[string]any {
+func startRemoteDesktop(serverURL, agentID, agentToken string, command map[string]any) map[string]any {
 	payload, _ := command["payload"].(map[string]any)
 	if payload == nil {
 		payload = map[string]any{}
@@ -106,7 +107,7 @@ func startRemoteDesktop(serverURL, agentID string, command map[string]any) map[s
 		}
 	}
 
-	go runDesktopSession(wsURL, sessionID, sessionMode, displayProtocol, monitorIndex, inputToken)
+	go runDesktopSession(wsURL, sessionID, sessionMode, displayProtocol, monitorIndex, inputToken, agentToken)
 	return map[string]any{
 		"exit_code": 0,
 		"stdout":    "started remote desktop session " + sessionID,
@@ -147,13 +148,14 @@ func isTimeoutErr(err error) bool {
 	return strings.Contains(s, "timeout") || strings.Contains(s, "deadline exceeded") || strings.Contains(s, "i/o timeout")
 }
 
-func runDesktopSession(wsURL, sessionID, sessionMode, displayProtocol string, monitorIndex int, inputToken string) {
+func runDesktopSession(wsURL, sessionID, sessionMode, displayProtocol string, monitorIndex int, inputToken, agentToken string) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 
 	fmt.Println("[remote-desktop] connecting", wsURL, "monitor", monitorIndex, "console", activeConsoleSessionID())
 	dialer := websocket.Dialer{HandshakeTimeout: 20 * time.Second}
-	conn, resp, err := dialer.Dial(wsURL, nil)
+	headers := http.Header{"Authorization": []string{"Bearer " + agentToken}}
+	conn, resp, err := dialer.Dial(wsURL, headers)
 	if err != nil {
 		status := 0
 		if resp != nil {
