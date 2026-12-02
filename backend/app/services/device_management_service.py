@@ -236,6 +236,16 @@ class DeviceManagementService:
         rollout = self.db.get(PatchRollout, rollout_id)
         if rollout is None:
             return None, {}
+        # Hide and protect another tenant's rollout; do not even change its
+        # status if one or more of its Device IDs are outside this tenant.
+        for device_ref in rollout.device_ids or []:
+            try:
+                DeviceAccessService(self.db).get_device(
+                    device_id=UUID(str(device_ref)),
+                    tenant_id=tenant_id,
+                )
+            except Exception:
+                return None, {}
 
         action_norm = (action or "install").strip().lower()
         if action_norm not in {"scan", "install", "scan_and_install"}:
