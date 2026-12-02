@@ -15,12 +15,15 @@ from app.core.dependencies import get_current_user
 from app.core.access_tiers import require_mfa_for_actions
 from app.models.user import User
 from app.models.agent import Agent
+from app.models.device import Device
+from app.models.msp import Organization
+from app.models.tenant import Tenant
 
 
 TEST_AGENT_ID = "11111111-1111-4111-8111-11111111111a"
 
 
-def _build_client() -> TestClient:
+def _build_client(user_tenant_override: uuid.UUID | None = None) -> TestClient:
     engine = create_engine(
         "sqlite:///:memory:",
         future=True,
@@ -36,9 +39,30 @@ def _build_client() -> TestClient:
     agent_id = uuid.UUID(TEST_AGENT_ID)
 
     session = session_factory()
+    tenant = Tenant(name="Remote Test Tenant")
+    session.add(tenant)
+    session.flush()
+    organization = Organization(
+        tenant_id=tenant.id,
+        name="Remote Test Organization",
+        slug=f"remote-test-{tenant.id.hex[:12]}",
+    )
+    session.add(organization)
+    session.flush()
+    device = Device(
+        id=agent_id,
+        tenant_id=tenant.id,
+        organization_id=organization.id,
+        hostname="remote-agent-01",
+        status="online",
+    )
+    session.add(device)
     session.add(
         Agent(
             id=agent_id,
+            device_id=device.id,
+            tenant_id=tenant.id,
+            organization_id=organization.id,
             hostname="remote-agent-01",
             platform="windows",
             approved=True,
@@ -47,6 +71,7 @@ def _build_client() -> TestClient:
         )
     )
     session.commit()
+    user_tenant_id = user_tenant_override or tenant.id
     session.close()
 
     def override_get_db():
@@ -59,7 +84,7 @@ def _build_client() -> TestClient:
     app = FastAPI()
     app.include_router(remote_access.router)
     app.dependency_overrides[get_db] = override_get_db
-    test_user = User(id=uuid.uuid4(), email="test@example.com", active=True, mfa_enabled=True)
+    test_user = User(id=uuid.uuid4(), email="test@example.com", tenant_id=user_tenant_id, active=True, mfa_enabled=True)
     app.dependency_overrides[get_current_user] = lambda: test_user
     app.dependency_overrides[require_mfa_for_actions] = lambda: test_user
     return TestClient(app)
@@ -159,3 +184,17 @@ def test_remote_access_file_browser_upload_requires_content() -> None:
     payload = valid_upload_response.json()
     assert payload["command_type"] == "remote.file_browser"
     assert payload["payload"]["operation"] == "upload"
+
+def test_remote_access_rejects_device_outside_user_tenant() -> None:
+    client = _build_client(user_tenant_override=uuid.uuid4())
+
+    response = client.post(
+        "/remote-access/desktop",
+        json={
+            "agent_id": TEST_AGENT_ID,
+            "session_mode": "control",
+        },
+    )
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Device not found"
