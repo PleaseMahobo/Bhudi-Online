@@ -1,26 +1,22 @@
 from __future__ import annotations
 
-from fastapi import FastAPI
-from fastapi.testclient import TestClient
-
-from app.api.v1.endpoints import agent_runtime
-
-
-def _build_client() -> TestClient:
-    app = FastAPI()
-    app.include_router(agent_runtime.router)
-    return TestClient(app)
+from rmm_test_utils import build_agent_test_client
 
 
 def test_linux_and_macos_agents_are_classified_with_platform_metadata() -> None:
-    client = _build_client()
+    client, secret = build_agent_test_client()
 
     for platform_name in ["linux", "darwin"]:
         response = client.post(
             "/runtime/enroll",
-            json={"hostname": f"{platform_name}-agent", "agent_version": "1.0.0", "platform": platform_name},
+            json={
+                "hostname": f"{platform_name}-agent",
+                "agent_version": "1.0.0",
+                "platform": platform_name,
+                "enrollment_secret": secret,
+            },
         )
-        assert response.status_code == 200
+        assert response.status_code == 200, response.text
         payload = response.json()
         agent_id = payload["agent_id"]
 
