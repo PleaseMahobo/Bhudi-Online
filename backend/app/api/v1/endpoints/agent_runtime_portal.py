@@ -153,6 +153,7 @@ def create_command(
         "device_id": str(device.id),
         "command": body.command,
         "shell": body.shell,
+        "execution_profile": command.payload.get("execution_profile") if isinstance(command.payload, dict) else None,
         "status": command.status,
         "created_at": command.queued_at.isoformat() if command.queued_at else None,
     }
