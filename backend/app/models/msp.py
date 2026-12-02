@@ -49,6 +49,7 @@ class Organization(Base):
         Index("ix_organizations_status", "status"),
         Index("ix_organizations_slug", "slug"),
         UniqueConstraint("tenant_id", name="uq_organizations_tenant_id"),
+        UniqueConstraint("id", "tenant_id", name="uq_organizations_id_tenant_id"),
         UniqueConstraint("slug", name="uq_organizations_slug"),
     )
 
@@ -133,6 +134,7 @@ class Site(Base):
         UniqueConstraint(
             "organization_id", "code", name="uq_sites_org_code"
         ),
+        UniqueConstraint("id", "organization_id", "tenant_id", name="uq_sites_id_org_tenant"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
