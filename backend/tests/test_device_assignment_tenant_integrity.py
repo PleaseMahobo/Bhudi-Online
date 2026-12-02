@@ -110,7 +110,7 @@ def test_rejects_cross_tenant_organization_assignment():
     client, _factory, _user, ids = _client()
     response = client.patch(
         f"/devices/{ids['device']}/assignment",
-        json={"site_id": str(ids["site_b"])},
+        json={"organization_id": str(ids["org_b"])},
     )
     assert response.status_code == 404
 
