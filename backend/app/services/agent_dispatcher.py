@@ -10,6 +10,7 @@ from app.models.agent import Agent
 from app.models.agent_command import AgentCommand
 from app.repositories.agent_repository import AgentRepository
 from app.repositories.agent_command_repository import AgentCommandRepository
+from app.services.device_access_service import DeviceAccessService
 
 
 class AgentDispatcher:
@@ -29,6 +30,7 @@ class AgentDispatcher:
 
         self.agent_repo = AgentRepository(db)
         self.command_repo = AgentCommandRepository(db)
+        self.device_access = DeviceAccessService(db)
 
     def queue_command(
         self,
@@ -40,9 +42,14 @@ class AgentDispatcher:
         priority: int = 5,
         timeout_seconds: int | None = None,
         requires_reboot: bool = False,
+        tenant_id: uuid.UUID | None = None,
     ) -> AgentCommand:
 
-        agent = self.agent_repo.get(agent_id)
+        if tenant_id is not None:
+            device, agent = self.device_access.get_device_for_agent(agent_id=agent_id, tenant_id=tenant_id)
+            payload = {**(payload or {}), "device_id": str(device.id)}
+        else:
+            agent = self.agent_repo.get(agent_id)
 
         if agent is None:
             raise ValueError("Agent not found.")
