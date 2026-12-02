@@ -63,7 +63,7 @@ def _client():
     agent = Agent(
         id=agent_id, device_id=device_id, tenant_id=tenant.id,
         organization_id=organization.id, site_id=site.id,
-        hostname="managed-device", enabled=True, enrollment_token="agent-test-secret", registered_at=datetime.now(timezone.utc), last_seen=datetime.now(timezone.utc),
+        hostname="managed-device", enabled=True, revoked=False, quarantined=False, enrollment_token="agent-test-secret", registered_at=datetime.now(timezone.utc), last_seen=datetime.now(timezone.utc),
     )
     db.add_all([device, agent])
     db.commit()
