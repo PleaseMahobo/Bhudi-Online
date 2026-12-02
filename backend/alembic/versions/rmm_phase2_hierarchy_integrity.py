@@ -23,28 +23,37 @@ def upgrade() -> None:
         "uq_sites_id_org_tenant", "sites", ["id", "organization_id", "tenant_id"]
     )
 
-    # Refuse to install constraints over inconsistent historical data. This
-    # forces a reviewed reconciliation instead of silently moving ownership.
-    op.execute("""
-        DO $
-        BEGIN
-          IF EXISTS (
-            SELECT 1 FROM sites s
+    # Refuse to install constraints over inconsistent historical data.
+    # Use scalar SELECTs instead of a DO block so Alembic/SQLAlchemy sends
+    # ordinary parameterized statements through every supported driver.
+    bind = op.get_bind()
+    site_mismatch = bind.execute(sa.text("""
+        SELECT EXISTS (
+            SELECT 1
+            FROM sites s
             LEFT JOIN organizations o ON o.id = s.organization_id
             WHERE o.id IS NULL OR o.tenant_id IS DISTINCT FROM s.tenant_id
-          ) THEN
-            RAISE EXCEPTION 'RMM hierarchy preflight failed: Site organization tenant mismatch';
-          END IF;
-          IF EXISTS (
-            SELECT 1 FROM devices d
+        )
+    """)).scalar_one()
+    if site_mismatch:
+        raise RuntimeError("RMM hierarchy preflight failed: Site organization tenant mismatch")
+
+    device_org_mismatch = bind.execute(sa.text("""
+        SELECT EXISTS (
+            SELECT 1
+            FROM devices d
             LEFT JOIN organizations o ON o.id = d.organization_id
             WHERE d.organization_id IS NOT NULL
               AND (o.id IS NULL OR o.tenant_id IS DISTINCT FROM d.tenant_id)
-          ) THEN
-            RAISE EXCEPTION 'RMM hierarchy preflight failed: Device organization tenant mismatch';
-          END IF;
-          IF EXISTS (
-            SELECT 1 FROM devices d
+        )
+    """)).scalar_one()
+    if device_org_mismatch:
+        raise RuntimeError("RMM hierarchy preflight failed: Device organization tenant mismatch")
+
+    device_site_mismatch = bind.execute(sa.text("""
+        SELECT EXISTS (
+            SELECT 1
+            FROM devices d
             LEFT JOIN sites s ON s.id = d.site_id
             WHERE d.site_id IS NOT NULL
               AND (
@@ -52,12 +61,10 @@ def upgrade() -> None:
                 OR s.organization_id IS DISTINCT FROM d.organization_id
                 OR s.tenant_id IS DISTINCT FROM d.tenant_id
               )
-          ) THEN
-            RAISE EXCEPTION 'RMM hierarchy preflight failed: Device Site/Organization/Tenant mismatch';
-          END IF;
-        END
-        $$;
-    """)
+        )
+    """)).scalar_one()
+    if device_site_mismatch:
+        raise RuntimeError("RMM hierarchy preflight failed: Device Site/Organization/Tenant mismatch")
 
     op.create_foreign_key(
         "fk_sites_org_tenant_consistent",
