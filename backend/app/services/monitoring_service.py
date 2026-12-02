@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.core.ws_manager import manager as ws_manager
 from app.models.agent import Agent
+from app.services.device_access_service import DeviceAccessService
 from app.models.device_management import MaintenanceWindow
 from app.models.monitoring import MonitoringAlert, MonitoringCheck
 from app.services.alert_rule_service import AlertRuleService
@@ -25,17 +26,20 @@ class MonitoringService:
         tenant_id: UUID | None,
         payload: dict[str, Any],
     ) -> UUID:
-        """Prefer explicit tenant_id; else derive from payload agent_id."""
+        """Resolve tenancy from an explicit control-plane context or Device."""
         if tenant_id is not None:
             return tenant_id
         agent_id_raw = payload.get("agent_id")
         if agent_id_raw:
             try:
-                agent = self.db.get(Agent, UUID(str(agent_id_raw)))
-            except (ValueError, TypeError):
-                agent = None
-            if agent is not None and agent.tenant_id is not None:
-                return agent.tenant_id
+                device, _agent = DeviceAccessService(self.db).get_device_for_agent_system(
+                    agent_id=UUID(str(agent_id_raw)),
+                    require_enabled=False,
+                )
+                if device.tenant_id is not None:
+                    return device.tenant_id
+            except (ValueError, TypeError, Exception):
+                pass
         raise ValueError(
             "tenant_id is required for monitoring rows "
             "(pass tenant_id= or include agent_id in payload that maps to an agent with tenant_id)"
