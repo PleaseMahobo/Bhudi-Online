@@ -87,6 +87,7 @@ def test_monitoring_dns_reports_warning_for_invalid_target() -> None:
     app = FastAPI()
     app.include_router(monitoring.router, prefix="/monitoring")
     app.dependency_overrides[get_db] = override_get_db
+    app.dependency_overrides[current_tenant_user] = lambda: SimpleNamespace(tenant_id=UUID('00000000-0000-4000-8000-000000000001'))
     client = TestClient(app)
 
     response = client.post("/monitoring/dns", json={"target": "does-not-resolve.invalid", "record_type": "A"})
