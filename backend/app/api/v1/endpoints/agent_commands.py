@@ -3,21 +3,23 @@ from __future__ import annotations
 import secrets
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException
 from sqlalchemy.orm import Session
 
 from app.database.session import get_db
 from app.models.agent import Agent
 from app.services.agent_dispatcher import AgentDispatcher
+from app.services.agent_auth_service import authenticate_agent, bearer_token
 
 router = APIRouter(prefix="/agent", tags=["Agent Commands"])
 
 
-def _require_agent(agent_id: uuid.UUID, agent_token: str | None, db: Session) -> Agent:
-    agent = db.get(Agent, agent_id)
-    stored = agent.enrollment_token if agent else None
-    if not agent or not agent.enabled or not agent_token or not stored or not secrets.compare_digest(agent_token, stored):
-        raise HTTPException(status_code=401, detail="Invalid agent credentials")
+def _require_agent(
+    agent_id: uuid.UUID,
+    agent_token: str | None,
+    db: Session,
+) -> Agent:
+    agent, _device = authenticate_agent(db, agent_id=agent_id, token=agent_token)
     return agent
 
 
@@ -33,9 +35,10 @@ def _require_command_agent(agent_id: uuid.UUID, command_id: uuid.UUID, db: Sessi
 def get_commands(
     agent_id: uuid.UUID,
     agent_token: str | None = None,
+    authorization: str | None = Header(default=None),
     db: Session = Depends(get_db),
 ):
-    _require_agent(agent_id, agent_token, db)
+    _require_agent(agent_id, bearer_token(authorization) or agent_token, db)
     dispatcher = AgentDispatcher(db)
     commands = dispatcher.get_pending_commands(agent_id)
     return [
