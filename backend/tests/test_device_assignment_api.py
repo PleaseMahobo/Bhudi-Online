@@ -118,13 +118,3 @@ def test_assignment_rejects_foreign_tenant_organization_and_site() -> None:
     assert org_response.status_code == 404
     assert site_response.status_code == 404
 
-
-def test_assignment_rejects_device_outside_user_tenant() -> None:
-    client, _, ids = _client()
-    # The endpoint's tenant scope is taken from the authenticated user. The
-    # other tenant's Site is not a valid target for this Device.
-    response = client.patch(
-        f"/devices/{ids['device']}/assignment",
-        json={"site_id": str(ids["foreign_site"])},
-    )
-    assert response.status_code == 404
