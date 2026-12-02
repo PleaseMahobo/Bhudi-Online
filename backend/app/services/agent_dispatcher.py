@@ -31,8 +31,15 @@ class AgentDispatcher:
         agent = self.agent_repo.get(agent_id)
         if agent is None:
             raise ValueError("Agent not found.")
-        if not agent.enabled or agent.revoked or agent.quarantined:
-            raise ValueError("Agent is not eligible to execute commands.")
+        if (
+            not agent.enabled
+            or agent.revoked
+            or agent.quarantined
+            or not agent.approved
+            or not agent.trusted
+            or agent.registration_state != "approved"
+        ):
+            raise ValueError("Agent is not approved and trusted for command execution.")
         if not agent.device_id or not agent.tenant_id:
             raise ValueError("Agent is not attached to a tenant-owned Device.")
 
@@ -58,9 +65,6 @@ class AgentDispatcher:
         requires_reboot: bool = False,
     ) -> AgentCommand:
         agent = self._require_canonical_agent(agent_id)
-        if not agent.approved or not agent.trusted or agent.registration_state != "approved":
-            raise ValueError("Agent is not approved and trusted for command execution.")
-
         command = AgentCommand(
             id=uuid.uuid4(),
             agent_id=agent.id,
