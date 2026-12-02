@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.database.session import get_db
+from app.core.dependencies import current_tenant_user
 from app.schemas.device_management import PatchRingResponse, PatchRolloutResponse
 from app.services.device_management_service import DeviceManagementService
 
@@ -67,15 +68,15 @@ def scan_for_updates(payload: PatchScanRequest) -> dict[str, Any]:
 
 
 @router.post("/rings", response_model=PatchRingResponse)
-def create_ring(payload: PatchRingRequest, service: DeviceManagementService = Depends(_service)) -> PatchRingResponse:
+def create_ring(payload: PatchRingRequest, service: DeviceManagementService = Depends(_service), user=Depends(current_tenant_user)) -> PatchRingResponse:
     ring = service.create_patch_ring(name=payload.name, tier=payload.tier)
     return PatchRingResponse(id=ring.id, name=ring.name, tier=ring.tier)
 
 
 @router.post("/rollouts", response_model=PatchRolloutResponse)
-def create_rollout(payload: PatchRolloutRequest, service: DeviceManagementService = Depends(_service)) -> PatchRolloutResponse:
+def create_rollout(payload: PatchRolloutRequest, service: DeviceManagementService = Depends(_service), user=Depends(current_tenant_user)) -> PatchRolloutResponse:
     try:
-        rollout = service.create_rollout(name=payload.name, ring_id=UUID(payload.ring_id), device_ids=payload.device_ids)
+        rollout = service.create_rollout(name=payload.name, ring_id=UUID(payload.ring_id), device_ids=payload.device_ids, tenant_id=user.tenant_id)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return PatchRolloutResponse(
@@ -93,6 +94,7 @@ def execute_rollout(
     rollout_id: str,
     body: PatchRolloutExecuteRequest | None = None,
     service: DeviceManagementService = Depends(_service),
+    user=Depends(current_tenant_user),
 ) -> dict[str, Any]:
     """
     Queue patch_scan and/or patch_install on each device in the rollout.
@@ -106,6 +108,7 @@ def execute_rollout(
             UUID(rollout_id),
             action=opts.action,
             payload=opts.payload,
+            tenant_id=user.tenant_id,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -125,8 +128,8 @@ def execute_rollout(
 
 
 @router.post("/rollouts/{rollout_id}/rollback", response_model=PatchRolloutResponse)
-def rollback_rollout(rollout_id: str, service: DeviceManagementService = Depends(_service)) -> PatchRolloutResponse:
-    rollout = service.rollback_rollout(UUID(rollout_id))
+def rollback_rollout(rollout_id: str, service: DeviceManagementService = Depends(_service), user=Depends(current_tenant_user)) -> PatchRolloutResponse:
+    rollout = service.rollback_rollout(UUID(rollout_id), tenant_id=user.tenant_id)
     if rollout is None:
         raise HTTPException(status_code=404, detail="rollout_not_found")
     return PatchRolloutResponse(
@@ -140,5 +143,5 @@ def rollback_rollout(rollout_id: str, service: DeviceManagementService = Depends
 
 
 @router.get("/compliance")
-def compliance_report(service: DeviceManagementService = Depends(_service)) -> dict[str, Any]:
-    return service.compliance_summary()
+def compliance_report(service: DeviceManagementService = Depends(_service), user=Depends(current_tenant_user)) -> dict[str, Any]:
+    return service.compliance_summary(user.tenant_id)
