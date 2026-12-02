@@ -525,7 +525,23 @@ def poll_commands(ident: dict) -> list:
         timeout=15,
     )
     r.raise_for_status()
-    return r.json().get("commands") or []
+    commands = r.json().get("commands") or []
+    acknowledged = []
+    for command in commands:
+        command_id = str(command.get("command_id") or command.get("id") or "")
+        if not command_id:
+            continue
+        ack = requests.post(
+            api(f"/runtime/agents/{ident['agent_id']}/commands/{command_id}/ack"),
+            params={"agent_token": ident["agent_token"]},
+            json={"status": "running"},
+            timeout=15,
+        )
+        if ack.ok:
+            acknowledged.append(command)
+        else:
+            print(f"[runtime-command] acknowledgement failed id={command_id} status={ack.status_code}")
+    return acknowledged
 
 
 def poll_enterprise_commands(ident: dict) -> list:
