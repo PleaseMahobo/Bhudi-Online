@@ -100,6 +100,15 @@ class AgentDispatcher:
 
         return command
 
+    def mark_running(self, command_id: uuid.UUID) -> AgentCommand:
+        command = self.command_repo.get(command_id)
+        if command is None:
+            raise ValueError("Command not found.")
+        self.command_repo.mark_running(command_id)
+        self.db.commit()
+        self.db.refresh(command)
+        return command
+
     def mark_completed(
         self,
         command_id: uuid.UUID,
