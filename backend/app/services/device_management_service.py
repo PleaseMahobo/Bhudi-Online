@@ -197,39 +197,41 @@ class DeviceManagementService:
         return rollout
 
     def _resolve_agent(self, device_ref: str) -> Agent | None:
+        """Resolve patch targets only through canonical Device -> Agent ownership."""
         ref = (device_ref or "").strip()
         if not ref:
             return None
-
         try:
             uid = UUID(ref)
         except ValueError:
-            uid = None
+            return None
 
-        if uid is not None:
+        device = self.db.get(Device, uid)
+        if device is None:
+            # Transitional compatibility for callers passing Agent IDs: map
+            # them to their attached Device, but never dispatch by Agent alone.
             agent = self.db.get(Agent, uid)
-            if agent is not None:
-                return agent
-            agent = self.db.query(Agent).filter(Agent.agent_uuid == uid).first()
-            if agent is not None:
-                return agent
-            md = self.db.get(ManagedDevice, uid)
-            if md is not None and md.hostname:
-                agent = (
-                    self.db.query(Agent)
-                    .filter(Agent.hostname.ilike(md.hostname))
-                    .order_by(Agent.last_seen.desc())
-                    .first()
-                )
-                if agent is not None:
-                    return agent
+            if agent is None or agent.device_id is None:
+                return None
+            device = self.db.get(Device, agent.device_id)
+        if device is None or device.tenant_id is None:
+            return None
 
-        return (
+        agent = (
             self.db.query(Agent)
-            .filter(Agent.hostname.ilike(ref))
-            .order_by(Agent.last_seen.desc())
-            .first()
+            .filter(Agent.device_id == device.id)
+            .one_or_none()
         )
+        if (
+            agent is None
+            or agent.tenant_id != device.tenant_id
+            or not agent.enabled
+            or agent.revoked
+            or agent.quarantined
+        ):
+            return None
+        return agent
+
 
     def execute_rollout(
         self,
