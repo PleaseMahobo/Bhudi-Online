@@ -166,8 +166,11 @@ class RemoteSessionResponse(BaseModel):
     transcript_length: int
 
 
-def _service(db: Session = Depends(get_db)) -> RemoteAccessService:
-    return RemoteAccessService(db)
+def _service(
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> RemoteAccessService:
+    return RemoteAccessService(db, user)
 
 
 def _session_response(session: Any) -> RemoteSessionResponse:
@@ -445,6 +448,9 @@ async def close_remote_session(
     service: RemoteAccessService = Depends(_service),
     _user: User = Depends(require_mfa_for_actions),
 ) -> RemoteSessionResponse:
+    # Verify tenant ownership before mutating the in-memory session.
+    if service.get_session(session_id) is None:
+        raise HTTPException(status_code=404, detail="remote session not found")
     session = await remote_session_manager.close_session(session_id)
     if session is None:
         raise HTTPException(status_code=404, detail="remote session not found")
@@ -452,7 +458,33 @@ async def close_remote_session(
 
 
 @router.websocket("/sessions/{session_id}/dashboard")
-async def dashboard_session_stream(websocket: WebSocket, session_id: str) -> None:
+async def dashboard_session_stream(
+    websocket: WebSocket,
+    session_id: str,
+    db: Session = Depends(get_db),
+) -> None:
+    # Browser WebSockets cannot reliably set Authorization headers in every
+    # client; accept the same secure access_token cookie used by the portal.
+    token = None
+    authorization = websocket.headers.get("Authorization", "")
+    scheme, _, bearer = authorization.partition(" ")
+    if scheme.lower() == "bearer" and bearer.strip():
+        token = bearer.strip()
+    if token is None:
+        token = websocket.cookies.get("access_token")
+    if token is None:
+        await websocket.close(code=4401)
+        return
+    try:
+        user = get_current_user(token=token, db=db)
+        service = RemoteAccessService(db, user)
+        if service.get_session(session_id) is None:
+            await websocket.close(code=4404)
+            return
+    except HTTPException:
+        await websocket.close(code=4401)
+        return
+
     session = await remote_session_manager.connect_dashboard(session_id, websocket)
     if session is None:
         return
