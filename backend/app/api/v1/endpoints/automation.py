@@ -222,13 +222,13 @@ def list_automation_logs(
 ) -> list[AutomationLogResponse]:
     if user.tenant_id is None:
         raise HTTPException(status_code=403, detail="Tenant association required")
+    tenant_incident_ids = [
+        str(row[0])
+        for row in db.query(Incident.id).filter(Incident.tenant_id == user.tenant_id).all()
+    ]
     logs = (
         db.query(AutomationLog)
-        .filter(
-            AutomationLog.incident_id.in_(
-                db.query(Incident.id).filter(Incident.tenant_id == user.tenant_id)
-            )
-        )
+        .filter(AutomationLog.incident_id.in_(tenant_incident_ids))
         .order_by(AutomationLog.created_at.desc())
         .limit(200)
         .all()
