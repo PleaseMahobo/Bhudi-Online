@@ -10,9 +10,10 @@ from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from app.api.v1.endpoints import automation
+from app.api.v1.endpoints import automation, agent_runtime, agent_runtime_portal
 from app.core.bootstrap import _bootstrap_metadata_for_engine
-from app.core.dependencies import current_tenant_user
+from app.core.dependencies import current_tenant_user, require_tenant_user
+from app.core.access_tiers import require_mfa_for_actions
 from app.database.session import get_db
 from app.models.agent import Agent
 from app.models.device import Device
@@ -87,9 +88,13 @@ def _test_app(*, device_id: uuid.UUID, incident: bool = False):
 
     user = SimpleNamespace(id=uuid.uuid4(), tenant_id=tenant_id)
     app = FastAPI()
+    app.include_router(agent_runtime_portal.router)
+    app.include_router(agent_runtime.router)
     app.include_router(automation.router, prefix="/automation")
     app.dependency_overrides[get_db] = override_get_db
     app.dependency_overrides[current_tenant_user] = lambda: user
+    app.dependency_overrides[require_tenant_user] = lambda: user
+    app.dependency_overrides[require_mfa_for_actions] = lambda: user
     return TestClient(app), agent_id
 
 
@@ -109,6 +114,30 @@ def test_automation_run_creates_script_task_and_log() -> None:
     payload = response.json()
     assert payload["status"] == "queued"
     assert payload["data"]["task_id"]
+    command_id = payload["data"]["command_id"]
+    agent_id = payload["data"]["agent_id"]
+    headers = {"Authorization": "Bearer automation-agent-token"}
+    pending = client.get(
+        f"/runtime/agents/{agent_id}/commands/pending",
+        headers=headers,
+    )
+    assert pending.status_code == 200, pending.text
+    command = next(item for item in pending.json()["commands"] if item["command_id"] == command_id)
+    acknowledged = client.post(
+        f"/runtime/agents/{agent_id}/commands/{command_id}/ack",
+        headers=headers,
+        json={"status": "running"},
+    )
+    assert acknowledged.status_code == 200, acknowledged.text
+    completed = client.post(
+        f"/runtime/agents/{agent_id}/commands/{command_id}/result",
+        headers=headers,
+        json={"exit_code": 0, "stdout": "ok", "stderr": ""},
+    )
+    assert completed.status_code == 200, completed.text
+    task = client.get(f"/automation/automation/tasks/{payload['data']['task_id']}")
+    assert task.status_code == 200, task.text
+    assert task.json()["status"] in {"succeeded", "success"}
 
 
 def test_incident_run_updates_response_action_state() -> None:
