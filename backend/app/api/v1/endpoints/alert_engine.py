@@ -9,6 +9,7 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from app.database.session import get_db
+from app.core.dependencies import current_tenant_user
 from app.models.monitoring import MonitoringAlert
 from app.schemas.alert_engine import (
     AlertRuleCreate,
@@ -28,17 +29,17 @@ router = APIRouter(prefix="/alert-engine", tags=["Alert Engine"])
 
 
 @router.post("/escalation-policies", response_model=EscalationPolicyResponse, status_code=status.HTTP_201_CREATED)
-def create_escalation_policy(payload: EscalationPolicyCreate, db: Session = Depends(get_db)):
+def create_escalation_policy(payload: EscalationPolicyCreate, db: Session = Depends(get_db), user=Depends(current_tenant_user)):
     return AlertRuleService(db).create_escalation_policy(payload)
 
 
 @router.get("/escalation-policies", response_model=list[EscalationPolicyResponse])
-def list_escalation_policies(enabled_only: bool = False, db: Session = Depends(get_db)):
+def list_escalation_policies(enabled_only: bool = False, db: Session = Depends(get_db), user=Depends(current_tenant_user)):
     return AlertRuleService(db).list_escalation_policies(enabled_only=enabled_only)
 
 
 @router.get("/escalation-policies/{policy_id}", response_model=EscalationPolicyResponse)
-def get_escalation_policy(policy_id: UUID, db: Session = Depends(get_db)):
+def get_escalation_policy(policy_id: UUID, db: Session = Depends(get_db), user=Depends(current_tenant_user)):
     policy = AlertRuleService(db).get_escalation_policy(policy_id)
     if not policy:
         raise HTTPException(status_code=404, detail="Escalation policy not found")
@@ -46,7 +47,7 @@ def get_escalation_policy(policy_id: UUID, db: Session = Depends(get_db)):
 
 
 @router.patch("/escalation-policies/{policy_id}", response_model=EscalationPolicyResponse)
-def update_escalation_policy(policy_id: UUID, payload: EscalationPolicyUpdate, db: Session = Depends(get_db)):
+def update_escalation_policy(policy_id: UUID, payload: EscalationPolicyUpdate, db: Session = Depends(get_db), user=Depends(current_tenant_user)):
     policy = AlertRuleService(db).update_escalation_policy(policy_id, payload)
     if not policy:
         raise HTTPException(status_code=404, detail="Escalation policy not found")
@@ -54,23 +55,23 @@ def update_escalation_policy(policy_id: UUID, payload: EscalationPolicyUpdate, d
 
 
 @router.delete("/escalation-policies/{policy_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_escalation_policy(policy_id: UUID, db: Session = Depends(get_db)):
+def delete_escalation_policy(policy_id: UUID, db: Session = Depends(get_db), user=Depends(current_tenant_user)):
     if not AlertRuleService(db).delete_escalation_policy(policy_id):
         raise HTTPException(status_code=404, detail="Escalation policy not found")
 
 
 @router.post("/rules", response_model=AlertRuleResponse, status_code=status.HTTP_201_CREATED)
-def create_alert_rule(payload: AlertRuleCreate, db: Session = Depends(get_db)):
+def create_alert_rule(payload: AlertRuleCreate, db: Session = Depends(get_db), user=Depends(current_tenant_user)):
     return AlertRuleService(db).create_alert_rule(payload)
 
 
 @router.get("/rules", response_model=list[AlertRuleResponse])
-def list_alert_rules(enabled_only: bool = False, db: Session = Depends(get_db)):
+def list_alert_rules(enabled_only: bool = False, db: Session = Depends(get_db), user=Depends(current_tenant_user)):
     return AlertRuleService(db).list_alert_rules(enabled_only=enabled_only)
 
 
 @router.get("/rules/{rule_id}", response_model=AlertRuleResponse)
-def get_alert_rule(rule_id: UUID, db: Session = Depends(get_db)):
+def get_alert_rule(rule_id: UUID, db: Session = Depends(get_db), user=Depends(current_tenant_user)):
     rule = AlertRuleService(db).get_alert_rule(rule_id)
     if not rule:
         raise HTTPException(status_code=404, detail="Alert rule not found")
@@ -78,7 +79,7 @@ def get_alert_rule(rule_id: UUID, db: Session = Depends(get_db)):
 
 
 @router.patch("/rules/{rule_id}", response_model=AlertRuleResponse)
-def update_alert_rule(rule_id: UUID, payload: AlertRuleUpdate, db: Session = Depends(get_db)):
+def update_alert_rule(rule_id: UUID, payload: AlertRuleUpdate, db: Session = Depends(get_db), user=Depends(current_tenant_user)):
     rule = AlertRuleService(db).update_alert_rule(rule_id, payload)
     if not rule:
         raise HTTPException(status_code=404, detail="Alert rule not found")
@@ -86,13 +87,13 @@ def update_alert_rule(rule_id: UUID, payload: AlertRuleUpdate, db: Session = Dep
 
 
 @router.delete("/rules/{rule_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_alert_rule(rule_id: UUID, db: Session = Depends(get_db)):
+def delete_alert_rule(rule_id: UUID, db: Session = Depends(get_db), user=Depends(current_tenant_user)):
     if not AlertRuleService(db).delete_alert_rule(rule_id):
         raise HTTPException(status_code=404, detail="Alert rule not found")
 
 
 @router.get("/remediation-runs", response_model=list[RemediationRunResponse])
-def list_remediation_runs(limit: int = 50, db: Session = Depends(get_db)):
+def list_remediation_runs(limit: int = 50, db: Session = Depends(get_db), user=Depends(current_tenant_user)):
     return RemediationService(db).list_runs(limit=min(max(limit, 1), 200))
 
 
@@ -153,8 +154,9 @@ def list_active_alerts(
     resolved: bool | None = None,
     limit: int = 100,
     db: Session = Depends(get_db),
+    user=Depends(current_tenant_user),
 ):
-    rows = MonitoringService(db).list_alerts()
+    rows = MonitoringService(db).list_alerts(user.tenant_id)
     out: list[ActiveAlertResponse] = []
     for alert in rows:
         if resolved is not None and bool(alert.resolved) != resolved:
@@ -166,17 +168,20 @@ def list_active_alerts(
 
 
 @router.post("/alerts/{alert_id}/resolve", response_model=ActiveAlertResponse)
-def resolve_active_alert(alert_id: UUID, db: Session = Depends(get_db)):
-    alert = MonitoringService(db).resolve_alert(alert_id)
+def resolve_active_alert(alert_id: UUID, db: Session = Depends(get_db), user=Depends(current_tenant_user)):
+    alert = MonitoringService(db).resolve_alert(alert_id, user.tenant_id)
     if alert is None:
         raise HTTPException(status_code=404, detail="Alert not found")
     return _alert_to_response(alert)
 
 
 @router.post("/alerts/{alert_id}/acknowledge", response_model=ActiveAlertResponse)
-def acknowledge_alert(alert_id: UUID, db: Session = Depends(get_db)):
+def acknowledge_alert(alert_id: UUID, db: Session = Depends(get_db), user=Depends(current_tenant_user)):
     svc = MonitoringService(db)
-    alert = db.get(MonitoringAlert, alert_id)
+    alert = db.query(MonitoringAlert).filter(
+        MonitoringAlert.id == alert_id,
+        MonitoringAlert.tenant_id == user.tenant_id,
+    ).one_or_none()
     if alert is None:
         raise HTTPException(status_code=404, detail="Alert not found")
     ctx = dict(alert.context or {})
@@ -193,7 +198,7 @@ def acknowledge_alert(alert_id: UUID, db: Session = Depends(get_db)):
 
 
 @router.post("/evaluate")
-def evaluate_metric(payload: MetricEvaluateRequest, db: Session = Depends(get_db)):
+def evaluate_metric(payload: MetricEvaluateRequest, db: Session = Depends(get_db), user=Depends(current_tenant_user)):
     check, alerts = MonitoringService(db).evaluate_check(
         provider=payload.provider,
         check_type=payload.check_type,
@@ -204,6 +209,7 @@ def evaluate_metric(payload: MetricEvaluateRequest, db: Session = Depends(get_db
         warning_threshold=payload.warning_threshold,
         critical_threshold=payload.critical_threshold,
         correlation_key=payload.correlation_key or payload.target,
+        tenant_id=user.tenant_id,
         use_rules=True,
     )
     return {
@@ -224,7 +230,7 @@ class SeedDefaultsResponse(BaseModel):
 
 
 @router.post("/seed-defaults", response_model=SeedDefaultsResponse)
-def seed_default_rules(force: bool = False, db: Session = Depends(get_db)):
+def seed_default_rules(force: bool = False, db: Session = Depends(get_db), user=Depends(current_tenant_user)):
     """Seed baseline agent rules; response includes full rules + policies for UI refresh."""
     service = AlertRuleService(db)
     existing = list(service.list_alert_rules())
