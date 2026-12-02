@@ -178,7 +178,6 @@ def run_automation(
         log = AutomationLog(
             action="automation.run",
             result="queued",
-            tenant_id=tenant_id,
             incident_id=str(payload.incident_id) if payload.incident_id else None,
         )
         db.add(log)
@@ -225,7 +224,11 @@ def list_automation_logs(
         raise HTTPException(status_code=403, detail="Tenant association required")
     logs = (
         db.query(AutomationLog)
-        .filter(AutomationLog.tenant_id == str(user.tenant_id))
+        .filter(
+            AutomationLog.incident_id.in_(
+                db.query(Incident.id).filter(Incident.tenant_id == user.tenant_id)
+            )
+        )
         .order_by(AutomationLog.created_at.desc())
         .limit(200)
         .all()
@@ -409,7 +412,6 @@ def update_task_state(
             AutomationLog(
                 action="automation.task_state",
                 result=(log_result or new_status)[:255],
-                tenant_id=str(device.tenant_id),
             )
         )
 
