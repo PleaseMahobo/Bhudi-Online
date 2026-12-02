@@ -57,6 +57,13 @@ def test_software_deployment_uses_device_command_queue_and_records_result() -> N
     assert command["payload"]["target_id"] == target_id
     assert command["payload"]["package"]["winget_id"] == "Contoso.Agent"
 
+    acknowledged = client.post(
+        f"/runtime/agents/{agent_id}/commands/{command['command_id']}/ack",
+        headers=headers,
+        json={"status": "running"},
+    )
+    assert acknowledged.status_code == 200, acknowledged.text
+
     result = client.post(
         f"/runtime/agents/{agent_id}/commands/{command['command_id']}/result",
         headers=headers,
