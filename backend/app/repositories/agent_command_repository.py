@@ -102,6 +102,7 @@ class AgentCommandRepository:
             .where(AgentCommand.id == command_id)
             .values(
                 status=CommandStatus.RUNNING.value,
+                acknowledged=True,
                 started_at=datetime.now(timezone.utc),
             )
         )
