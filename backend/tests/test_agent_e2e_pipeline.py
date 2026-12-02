@@ -15,6 +15,7 @@ from app.core.access_tiers import require_mfa_for_actions
 from app.core.dependencies import require_tenant_user
 from app.database.session import get_db
 from app.models.tenant import Tenant
+from app.models.msp import Organization, TenantSubscription
 from app.models.agent_enrollment import AgentEnrollment
 from app.models.user import User
 from app.services.agent_enrollment_service import AgentEnrollmentService
@@ -40,7 +41,18 @@ def _client() -> tuple[TestClient, str]:
 
     tenant_id = uuid.uuid4()
     db = factory()
-    db.add(Tenant(id=tenant_id, name="Pipeline Tenant", created_at=datetime.now(timezone.utc)))
+    now = datetime.now(timezone.utc)
+    db.add(Tenant(id=tenant_id, name="Pipeline Tenant", created_at=now))
+    organization = Organization(
+        id=uuid.uuid4(), tenant_id=tenant_id, name="Pipeline Org",
+        slug=f"pipeline-{tenant_id.hex[:12]}", created_at=now, updated_at=now,
+    )
+    db.add(organization)
+    db.flush()
+    db.add(TenantSubscription(
+        id=uuid.uuid4(), tenant_id=tenant_id, organization_id=organization.id,
+        status="active", seats=100, device_limit=100, created_at=now, updated_at=now,
+    ))
     db.commit()
     enrollment_secret, _record = AgentEnrollmentService(db).create(tenant_id)
     verified = AgentEnrollmentService(db).consume(enrollment_secret)
