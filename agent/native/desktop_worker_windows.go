@@ -13,7 +13,7 @@ import (
     "golang.org/x/sys/windows"
 )
 
-func launchDesktopWorker(serverURL, sessionID, sessionMode, displayProtocol string, monitorIndex int, inputToken string) error {
+func launchDesktopWorker(serverURL, sessionID, sessionMode, displayProtocol string, monitorIndex int, inputToken, agentToken string) error {
     sid, err := activeInteractiveSessionID()
     if err != nil { return err }
     var token windows.Token
