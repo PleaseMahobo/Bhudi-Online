@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import uuid
+from datetime import datetime, timezone
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -39,7 +40,7 @@ def _build_client() -> TestClient:
     device_id = uuid.uuid4()
     user_id = uuid.uuid4()
     db = session_factory()
-    db.add(Tenant(id=tenant_id, name="Remote Input Tenant"))
+    db.add(Tenant(id=tenant_id, name="Remote Input Tenant", created_at=datetime.now(timezone.utc)))
     db.flush()
     db.add(Device(
         id=device_id,
