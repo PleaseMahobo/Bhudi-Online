@@ -155,8 +155,10 @@ class Device(Base):
         back_populates="devices",
     )
 
-    organization: Mapped["Organization | None"] = relationship("Organization")
-    site: Mapped["Site | None"] = relationship("Site")
+    organization: Mapped["Organization | None"] = relationship(
+        "Organization", foreign_keys=[organization_id]
+    )
+    site: Mapped["Site | None"] = relationship("Site", foreign_keys=[site_id])
 
     alerts: Mapped[list["Alert"]] = relationship(
         back_populates="device",
