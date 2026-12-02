@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -152,6 +154,8 @@ func executeEnterpriseCommand(server string, ident identity, cmd map[string]any)
 	switch ctype {
 	case "script.execute":
 		return runScript(payload)
+	case "software.install":
+		return runSoftwareInstall(payload)
 	case "patch_scan":
 		return runPatchScan(payload)
 	case "patch_install":
@@ -305,6 +309,144 @@ func postResult(client *http.Client, server string, ident identity, commandID st
 	url := fmt.Sprintf("%s/api/v1/runtime/agents/%s/commands/%s/result", server, ident.AgentID, commandID)
 	body := map[string]any{"exit_code": exitCode, "stdout": stdout, "stderr": stderr}
 	return postJSONAuthClient(client, url, body, ident.AgentToken, nil)
+}
+
+func runSoftwareInstall(payload map[string]any) map[string]any {
+	packageData, _ := payload["package"].(map[string]any)
+	if packageData == nil {
+		return map[string]any{"exit_code": 2, "stdout": "", "stderr": "deployment package metadata is missing"}
+	}
+	action := strings.ToLower(str(payload["action"]))
+	packageType := strings.ToLower(str(packageData["package_type"]))
+	wingetID := str(packageData["winget_id"])
+	chocoID := str(packageData["choco_id"])
+	installArgs := str(packageData["install_args"])
+	uninstallArgs := str(packageData["uninstall_args"])
+	uninstallCommand := str(packageData["uninstall_command"])
+
+	if action == "rollback" || action == "uninstall" {
+		if strings.TrimSpace(uninstallCommand) != "" {
+			code, out, errOut := runShell(uninstallCommand, true)
+			return map[string]any{"exit_code": code, "stdout": out, "stderr": errOut}
+		}
+		if runtime.GOOS == "windows" && wingetID != "" {
+			args := []string{"uninstall", "--id", wingetID, "--exact", "--silent"}
+			return runSoftwareCommand("winget", append(args, strings.Fields(uninstallArgs)...))
+		}
+		if runtime.GOOS == "windows" && chocoID != "" {
+			args := []string{"uninstall", chocoID, "-y", "--no-progress"}
+			return runSoftwareCommand("choco", append(args, strings.Fields(uninstallArgs)...))
+		}
+		return map[string]any{"exit_code": 2, "stdout": "", "stderr": "no supported uninstall command is configured"}
+	}
+
+	if runtime.GOOS == "windows" && wingetID != "" {
+		args := []string{"install", "--id", wingetID, "--exact", "--silent", "--accept-package-agreements", "--accept-source-agreements"}
+		return runSoftwareCommand("winget", append(args, strings.Fields(installArgs)...))
+	}
+	if runtime.GOOS == "windows" && chocoID != "" {
+		args := []string{"install", chocoID, "-y", "--no-progress"}
+		return runSoftwareCommand("choco", append(args, strings.Fields(installArgs)...))
+	}
+
+	sourceURL := str(packageData["source_url"])
+	if sourceURL == "" {
+		return map[string]any{"exit_code": 2, "stdout": "", "stderr": "package has no supported repository ID or download URL"}
+	}
+	fileName := str(packageData["file_name"])
+	if fileName == "" {
+		fileName = filepath.Base(sourceURL)
+	}
+	path, size, err := downloadDeploymentPackage(sourceURL, fileName, str(packageData["sha256"]))
+	if err != nil {
+		return map[string]any{"exit_code": 1, "stdout": "", "stderr": err.Error()}
+	}
+	defer os.Remove(path)
+
+	var cmd *exec.Cmd
+	switch {
+	case runtime.GOOS == "windows" && strings.HasSuffix(strings.ToLower(path), ".msi"):
+		args := []string{"/i", path, "/qn", "/norestart"}
+		cmd = exec.Command("msiexec.exe", append(args, strings.Fields(installArgs)...)...)
+	case runtime.GOOS == "windows":
+		cmd = exec.Command(path, strings.Fields(installArgs)...)
+	case runtime.GOOS == "darwin" && strings.HasSuffix(strings.ToLower(path), ".pkg"):
+		cmd = exec.Command("/usr/sbin/installer", "-pkg", path, "-target", "/")
+	case runtime.GOOS == "linux" && strings.HasSuffix(strings.ToLower(path), ".deb"):
+		cmd = exec.Command("dpkg", "-i", path)
+	default:
+		return map[string]any{"exit_code": 2, "stdout": "", "stderr": "downloaded package format is not supported on this platform", "download_bytes": size}
+	}
+	code, out, errOut := runSoftwareExec(cmd)
+	return map[string]any{
+		"exit_code": code, "stdout": out, "stderr": errOut,
+		"download_bytes": size, "reboot_required": packageData["requires_reboot"],
+	}
+}
+
+func runSoftwareCommand(binary string, args []string) map[string]any {
+	cmd := exec.Command(binary, args...)
+	code, out, errOut := runSoftwareExec(cmd)
+	return map[string]any{"exit_code": code, "stdout": out, "stderr": errOut}
+}
+
+func runSoftwareExec(cmd *exec.Cmd) (int, string, string) {
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	err := cmd.Run()
+	code := 0
+	if err != nil {
+		if exitErr, ok := err.(*exec.ExitError); ok {
+			code = exitErr.ExitCode()
+		} else {
+			code = 1
+			stderr.WriteString(err.Error())
+		}
+	}
+	return code, stdout.String(), stderr.String()
+}
+
+func downloadDeploymentPackage(sourceURL, fileName, expectedSHA256 string) (string, int64, error) {
+	parsed, err := url.Parse(sourceURL)
+	if err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Host == "" {
+		return "", 0, fmt.Errorf("package source URL must be HTTP or HTTPS")
+	}
+	client := &http.Client{Timeout: 20 * time.Minute}
+	request, err := http.NewRequest(http.MethodGet, sourceURL, nil)
+	if err != nil {
+		return "", 0, err
+	}
+	response, err := client.Do(request)
+	if err != nil {
+		return "", 0, err
+	}
+	defer response.Body.Close()
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return "", 0, fmt.Errorf("package download returned HTTP %d", response.StatusCode)
+	}
+	ext := filepath.Ext(filepath.Base(fileName))
+	file, err := os.CreateTemp("", "bhudi-deploy-*"+ext)
+	if err != nil {
+		return "", 0, err
+	}
+	path := file.Name()
+	hasher := sha256.New()
+	size, copyErr := io.Copy(io.MultiWriter(file, hasher), io.LimitReader(response.Body, 1<<30+1))
+	closeErr := file.Close()
+	if copyErr != nil || closeErr != nil {
+		_ = os.Remove(path)
+		if copyErr != nil { return "", 0, copyErr }
+		return "", 0, closeErr
+	}
+	if size > 1<<30 {
+		_ = os.Remove(path)
+		return "", 0, fmt.Errorf("package exceeds 1 GiB safety limit")
+	}
+	if expectedSHA256 != "" && !strings.EqualFold(hex.EncodeToString(hasher.Sum(nil)), expectedSHA256) {
+		_ = os.Remove(path)
+		return "", 0, fmt.Errorf("package SHA-256 verification failed")
+	}
+	return path, size, nil
 }
 
 func runScript(payload map[string]any) map[string]any {
