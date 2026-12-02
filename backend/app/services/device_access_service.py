@@ -44,6 +44,36 @@ class DeviceAccessService:
             raise HTTPException(status_code=404, detail="Device agent unavailable")
         return device, agent
 
+
+    def get_device_for_agent_system(
+        self,
+        *,
+        agent_id: uuid.UUID,
+        require_enabled: bool = True,
+    ) -> tuple[Device, Agent]:
+        """Resolve an Agent through its canonical Device for trusted workers.
+
+        This is not a tenant bypass: the Device must exist, have a tenant, and
+        agree with the Agent's legacy tenant projection. User-facing callers
+        must use get_device_for_agent(..., tenant_id=...).
+        """
+        row = self.db.execute(
+            select(Device, Agent)
+            .join(Agent, Agent.device_id == Device.id)
+            .where(
+                Agent.id == agent_id,
+                Device.tenant_id.is_not(None),
+                Agent.tenant_id == Device.tenant_id,
+            )
+        ).first()
+        if row is None:
+            raise HTTPException(status_code=404, detail="Device agent unavailable")
+        device, agent = row
+        if require_enabled and (not agent.enabled or agent.revoked or agent.quarantined):
+            raise HTTPException(status_code=404, detail="Device agent unavailable")
+        return device, agent
+
+
     def get_device_for_agent(
         self,
         *,
