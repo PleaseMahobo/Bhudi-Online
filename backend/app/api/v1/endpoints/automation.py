@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from app.database.session import get_db
 from app.core.dependencies import current_tenant_user
+from app.core.access_tiers import require_mfa_for_actions
 from app.models.incident import Incident
 from app.services.agent_auth_service import authenticate_agent, bearer_token
 from app.services.device_access_service import DeviceAccessService
@@ -105,6 +106,7 @@ def run_automation(
     payload: AutomationRunRequest,
     db: Session = Depends(_get_db_session),
     user=Depends(current_tenant_user),
+    _mfa_user=Depends(require_mfa_for_actions),
 ) -> AutomationResponse:
     try:
         shell = validate_shell(payload.shell)
