@@ -33,8 +33,8 @@ class Device(Base):
         Index("idx_devices_last_seen", "last_seen"),
         Index("idx_devices_status", "status"),
         Index("idx_devices_tenant", "tenant_id"),
-        ForeignKeyConstraint(["organization_id", "tenant_id"], ["organizations.id", "organizations.tenant_id"], name="fk_devices_org_tenant_consistent", ondelete="RESTRICT"),
-        ForeignKeyConstraint(["site_id", "organization_id", "tenant_id"], ["sites.id", "sites.organization_id", "sites.tenant_id"], name="fk_devices_site_org_tenant_consistent", ondelete="RESTRICT"),
+        ForeignKeyConstraint(["organization_id", "tenant_id"], ["organizations.id", "organizations.tenant_id"], name="fk_devices_org_tenant_consistent"),
+        ForeignKeyConstraint(["site_id", "organization_id", "tenant_id"], ["sites.id", "sites.organization_id", "sites.tenant_id"], name="fk_devices_site_org_tenant_consistent"),
         CheckConstraint("site_id IS NULL OR (organization_id IS NOT NULL AND tenant_id IS NOT NULL)", name="ck_devices_site_requires_org_tenant"),
     )
 
