@@ -38,7 +38,7 @@ class MonitoringService:
                 )
                 if device.tenant_id is not None:
                     return device.tenant_id
-            except (ValueError, TypeError, Exception):
+            except Exception:
                 pass
         raise ValueError(
             "tenant_id is required for monitoring rows "
