@@ -123,7 +123,7 @@ def run_automation(
         incident = db.query(Incident).filter(
             Incident.id == payload.incident_id,
             Incident.tenant_id == user.tenant_id,
-            Incident.device_id == payload.device_id,
+            Incident.device_id == str(payload.device_id),
         ).one_or_none()
         if incident is None:
             raise HTTPException(status_code=404, detail="Incident not found")
