@@ -1,16 +1,20 @@
 from __future__ import annotations
 
+import secrets
 from typing import Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect, status
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.access_tiers import require_mfa_for_actions
 from app.core.dependencies import get_current_user
 from app.database.session import get_db
 from app.models.user import User
+from app.models.agent import Agent
+from app.models.device import Device
 from app.services.remote_access_service import RemoteAccessService
 from app.services.remote_session_manager import remote_session_manager
 
@@ -497,7 +501,52 @@ async def dashboard_session_stream(
 
 
 @router.websocket("/sessions/{session_id}/agent/{agent_id}")
-async def agent_session_stream(websocket: WebSocket, session_id: str, agent_id: str) -> None:
+async def agent_session_stream(
+    websocket: WebSocket,
+    session_id: str,
+    agent_id: str,
+    db: Session = Depends(get_db),
+) -> None:
+    # Agent-side streams are authenticated with the installed runtime identity,
+    # never by the public session/agent identifiers alone.
+    authorization = websocket.headers.get("Authorization", "")
+    scheme, _, agent_token = authorization.partition(" ")
+    if scheme.lower() != "bearer" or not agent_token.strip():
+        await websocket.close(code=4401)
+        return
+    try:
+        parsed_agent_id = UUID(agent_id)
+    except ValueError:
+        await websocket.close(code=4401)
+        return
+
+    agent = db.scalar(select(Agent).where(Agent.id == parsed_agent_id))
+    if (
+        agent is None
+        or not agent.enrollment_token
+        or not secrets.compare_digest(agent_token.strip(), agent.enrollment_token)
+        or not agent.enabled
+        or agent.revoked
+        or agent.quarantined
+        or not agent.approved
+        or not agent.trusted
+        or agent.registration_state != "approved"
+        or agent.device_id is None
+    ):
+        await websocket.close(code=4401)
+        return
+
+    device = db.scalar(
+        select(Device).where(
+            Device.id == agent.device_id,
+            Device.tenant_id == agent.tenant_id,
+        )
+    )
+    state = remote_session_manager.get_session(session_id)
+    if device is None or state is None or state.agent_id != str(agent.id):
+        await websocket.close(code=4404)
+        return
+
     session = await remote_session_manager.connect_agent(session_id, agent_id, websocket)
     if session is None:
         return
