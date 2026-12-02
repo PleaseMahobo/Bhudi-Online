@@ -15,6 +15,7 @@ from app.core.access_tiers import require_mfa_for_actions
 from app.core.dependencies import require_tenant_user
 from app.database.session import get_db
 from app.models.tenant import Tenant
+from app.models.agent_enrollment import AgentEnrollment
 from app.models.user import User
 from app.services.agent_enrollment_service import AgentEnrollmentService
 
