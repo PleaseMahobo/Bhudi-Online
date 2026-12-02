@@ -2,13 +2,13 @@
 
 package main
 
-func launchDesktopWorker(serverURL, sessionID, sessionMode, displayProtocol string, monitorIndex int, inputToken string) error {
+func launchDesktopWorker(serverURL, sessionID, sessionMode, displayProtocol string, monitorIndex int, inputToken, agentToken string) error {
     go func() {
         wsURL, err := sessionWSURL(serverURL, sessionID, "")
         if err != nil {
             return
         }
-        runDesktopSession(wsURL, sessionID, sessionMode, displayProtocol, monitorIndex, inputToken)
+        runDesktopSession(wsURL, sessionID, sessionMode, displayProtocol, monitorIndex, inputToken, agentToken)
     }()
     return nil
 }
