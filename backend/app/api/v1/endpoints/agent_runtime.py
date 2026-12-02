@@ -463,6 +463,48 @@ def command_result(
     agent[key] = int(agent.get(key) or 0) + 1
     _persist_agents()
 
+    deployment_job_id = command_payload.get("job_id")
+    deployment_target_id = command_payload.get("target_id")
+    if deployment_job_id and deployment_target_id:
+        try:
+            from app.models.software_deployment import DeploymentJob, DeploymentTarget
+            from app.schemas.software_deployment import TargetReportRequest
+            from app.services.software_deployment_service import SoftwareDeploymentService
+
+            _agent, device = authenticate_agent(
+                db,
+                agent_id=uuid.UUID(agent_id),
+                token=credential,
+            )
+            target = (
+                db.query(DeploymentTarget)
+                .join(DeploymentJob, DeploymentJob.id == DeploymentTarget.job_id)
+                .filter(
+                    DeploymentTarget.id == uuid.UUID(str(deployment_target_id)),
+                    DeploymentTarget.job_id == uuid.UUID(str(deployment_job_id)),
+                    DeploymentTarget.agent_id == _agent.id,
+                    DeploymentTarget.device_id == device.id,
+                    DeploymentJob.tenant_id == device.tenant_id,
+                )
+                .one_or_none()
+            )
+            if target is not None:
+                package_data = command_payload.get("package") if isinstance(command_payload.get("package"), dict) else {}
+                SoftwareDeploymentService(db).report_target(
+                    uuid.UUID(str(deployment_job_id)),
+                    uuid.UUID(str(deployment_target_id)),
+                    TargetReportRequest(
+                        status="success" if body.exit_code == 0 else "failed",
+                        exit_code=body.exit_code,
+                        stdout=body.stdout,
+                        stderr=body.stderr,
+                        error_message=body.stderr if body.exit_code != 0 else None,
+                        reboot_required=bool(package_data.get("requires_reboot")),
+                    ),
+                )
+        except Exception as exc:
+            print(f"[agent-runtime] deployment result synchronization failed: {exc}")
+
     script_task_id = command_payload.get("script_task_id")
     if script_task_id:
         try:
