@@ -186,6 +186,7 @@ def command_history(
             "created_at": command.queued_at.isoformat() if command.queued_at else None,
             "completed_at": command.completed_at.isoformat() if command.completed_at else None,
             "result": command.result,
+            "retry_count": command.retry_count,
         }
         for command in commands
     ]}
@@ -240,17 +241,22 @@ def command_details(
     ).one_or_none()
     if command is None:
         raise HTTPException(status_code=404, detail="Command not found")
+    command_payload = command.payload if isinstance(command.payload, dict) else {}
     return {
         "id": str(command.id),
         "command_id": str(command.id),
         "agent_id": str(command.agent_id),
         "command_type": command.command_type,
-        "payload": command.payload,
+        "payload": command_payload,
+        "command": command_payload.get("command"),
+        "shell": command_payload.get("shell"),
+        "execution_profile": command_payload.get("execution_profile"),
         "status": command.status,
         "result": command.result,
         "stdout": command.stdout,
         "stderr": command.stderr,
         "exit_code": command.exit_code,
+        "retry_count": command.retry_count,
     }
 
 
