@@ -8,11 +8,13 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy.orm import Session
 
 from app.core.access_tiers import require_mfa_for_actions
+from app.core.dependencies import resolve_user_from_access_token
 from app.core.dependencies import get_current_user
 from app.database.session import get_db
 from app.models.user import User
 from app.services.remote_access_service import RemoteAccessService
 from app.services.remote_session_manager import remote_session_manager
+from app.services.agent_auth_service import authenticate_agent, bearer_token
 
 router = APIRouter(prefix="/remote-access", tags=["remote-access"])
 
@@ -479,7 +481,31 @@ async def close_remote_session(
 
 
 @router.websocket("/sessions/{session_id}/dashboard")
-async def dashboard_session_stream(websocket: WebSocket, session_id: str) -> None:
+async def dashboard_session_stream(
+    websocket: WebSocket,
+    session_id: str,
+    db: Session = Depends(get_db),
+) -> None:
+    # Browser WebSockets cannot reliably attach a custom Authorization header
+    # in every client, so accept the existing HttpOnly access_token cookie too.
+    token = bearer_token(websocket.headers.get("authorization")) or websocket.cookies.get("access_token")
+    if not token:
+        await websocket.close(code=4401)
+        return
+    try:
+        user = resolve_user_from_access_token(db, token)
+        tenant_id = user.tenant_id
+        if tenant_id is None:
+            await websocket.close(code=4403)
+            return
+        session = RemoteAccessService(db).get_session_for_tenant(session_id, tenant_id)
+        if session is None:
+            await websocket.close(code=4404)
+            return
+    except HTTPException:
+        await websocket.close(code=4401)
+        return
+
     session = await remote_session_manager.connect_dashboard(session_id, websocket)
     if session is None:
         return
@@ -492,7 +518,34 @@ async def dashboard_session_stream(websocket: WebSocket, session_id: str) -> Non
 
 
 @router.websocket("/sessions/{session_id}/agent/{agent_id}")
-async def agent_session_stream(websocket: WebSocket, session_id: str, agent_id: str) -> None:
+async def agent_session_stream(
+    websocket: WebSocket,
+    session_id: str,
+    agent_id: str,
+    db: Session = Depends(get_db),
+) -> None:
+    # Agent runtime WebSockets must authenticate against the persistent Agent
+    # and its current Device, not merely match the agent_id in session memory.
+    token = bearer_token(websocket.headers.get("authorization"))
+    try:
+        persistent_agent, device = authenticate_agent(
+            db,
+            agent_id=UUID(agent_id),
+            token=token,
+        )
+        session = remote_session_manager.get_session(session_id)
+        if (
+            session is None
+            or session.agent_id != str(persistent_agent.id)
+            or session.metadata.get("tenant_id") != str(device.tenant_id)
+            or session.status == "closed"
+        ):
+            await websocket.close(code=4404)
+            return
+    except (HTTPException, ValueError):
+        await websocket.close(code=4401)
+        return
+
     session = await remote_session_manager.connect_agent(session_id, agent_id, websocket)
     if session is None:
         return
