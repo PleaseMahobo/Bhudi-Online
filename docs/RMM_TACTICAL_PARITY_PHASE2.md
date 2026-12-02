@@ -106,7 +106,7 @@ Bhudi should retain its existing native Go service, support/tray process, native
 - Make Organization reassignment clear or validate Site atomically.
 - Resolve Device first; resolve its Agent only for runtime actions.
 - Stop writing ownership fields independently to Agent.
-- Add PostgreSQL tests with at least two tenants, two organizations per tenant, and multiple sites. Include cross-tenant and cross-organization negative cases, reassignment, unassigned Site, and concurrent assignment.
+- Add PostgreSQL tests with at least two tenants, one Organization per tenant (matching the current 1:1 model), and multiple Sites. Include cross-tenant and cross-organization negative cases, reassignment, unassigned Site, and concurrent assignment.
 
 **Acceptance:** invalid hierarchy writes fail at both service and database layers; valid assignment is atomic; Agent cannot disagree with Device.
 
