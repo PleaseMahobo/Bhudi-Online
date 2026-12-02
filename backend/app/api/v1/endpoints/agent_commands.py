@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import secrets
 import uuid
 
 from fastapi import APIRouter, Depends, Header, HTTPException
@@ -62,9 +61,10 @@ def mark_sent(
     agent_id: uuid.UUID,
     command_id: uuid.UUID,
     agent_token: str | None = None,
+    authorization: str | None = Header(default=None),
     db: Session = Depends(get_db),
 ):
-    _require_agent(agent_id, agent_token, db)
+    _require_agent(agent_id, bearer_token(authorization) or agent_token, db)
     _require_command_agent(agent_id, command_id, db)
     AgentDispatcher(db).mark_sent(command_id)
     return {"status": "ok"}
@@ -76,9 +76,10 @@ def mark_completed(
     command_id: uuid.UUID,
     result: dict,
     agent_token: str | None = None,
+    authorization: str | None = Header(default=None),
     db: Session = Depends(get_db),
 ):
-    _require_agent(agent_id, agent_token, db)
+    _require_agent(agent_id, bearer_token(authorization) or agent_token, db)
     _require_command_agent(agent_id, command_id, db)
     AgentDispatcher(db).mark_completed(command_id, result)
     return {"status": "ok"}
@@ -90,9 +91,10 @@ def mark_failed(
     command_id: uuid.UUID,
     error: dict,
     agent_token: str | None = None,
+    authorization: str | None = Header(default=None),
     db: Session = Depends(get_db),
 ):
-    _require_agent(agent_id, agent_token, db)
+    _require_agent(agent_id, bearer_token(authorization) or agent_token, db)
     _require_command_agent(agent_id, command_id, db)
     AgentDispatcher(db).mark_failed(command_id, error.get("message", "Unknown error"))
     return {"status": "ok"}
