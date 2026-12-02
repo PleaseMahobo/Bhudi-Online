@@ -54,8 +54,8 @@ def upgrade() -> None:
         FROM agents a
         JOIN devices d ON d.id = a.device_id
         WHERE a.tenant_id <> d.tenant_id
-           OR (a.organization_id IS NOT NULL AND a.organization_id <> d.organization_id)
-           OR (a.site_id IS NOT NULL AND a.site_id <> d.site_id)
+           OR (a.organization_id IS DISTINCT FROM d.organization_id)
+           OR (a.site_id IS DISTINCT FROM d.site_id)
     """)).scalar_one()
     if invalid_agents:
         raise RuntimeError(
