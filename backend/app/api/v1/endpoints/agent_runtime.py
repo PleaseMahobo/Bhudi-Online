@@ -46,7 +46,7 @@ class EnrollRequest(BaseModel):
 class EnrollResponse(BaseModel):
     agent_id: str; agent_token: str; heartbeat_interval: int = 30; poll_interval: int = 5
 class HeartbeatRequest(BaseModel):
-    agent_id: str; agent_token: str; status: str = "online"; cpu_percent: float | None = None; memory_percent: float | None = None; disk_percent: float | None = None; ip_address: str | None = None; hostname: str | None = None; temperature_c: float | None = None; smart_status: str | None = None; smart_details: dict[str, Any] | None = None
+    agent_id: str; agent_token: str | None = None; status: str = "online"; cpu_percent: float | None = None; memory_percent: float | None = None; disk_percent: float | None = None; ip_address: str | None = None; hostname: str | None = None; temperature_c: float | None = None; smart_status: str | None = None; smart_details: dict[str, Any] | None = None
 class CommandCreate(BaseModel):
     command: str; shell: bool = True
 class CommandResult(BaseModel):
