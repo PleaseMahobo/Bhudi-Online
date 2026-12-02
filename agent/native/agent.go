@@ -155,9 +155,9 @@ func executeEnterpriseCommand(server string, ident identity, cmd map[string]any)
 	case "patch_install":
 		return runPatchInstall(payload)
 	case "remote.desktop.start":
-		return startRemoteDesktop(server, ident.AgentID, cmd)
+		return startRemoteDesktop(server, ident.AgentID, ident.AgentToken, cmd)
 	case "remote.terminal.start":
-		return startRemoteTerminal(server, ident.AgentID, cmd)
+		return startRemoteTerminal(server, ident.AgentID, ident.AgentToken, cmd)
 	default:
 		command := str(cmd["command"])
 		if command == "" {
