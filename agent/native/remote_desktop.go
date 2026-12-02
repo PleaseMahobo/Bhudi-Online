@@ -226,7 +226,7 @@ func runDesktopSession(wsURL, sessionID, sessionMode, displayProtocol string, mo
 	inputTiming := &desktopInputTiming{}
 
 	if sessionMode == "control" {
-		go runDesktopInputChannel(inputWSURL(wsURL, inputToken), sessionID, inputToken, nativeW, nativeH, ox, oy, inputTiming, closeStop)
+		go runDesktopInputChannel(inputWSURL(wsURL, inputToken), sessionID, inputToken, agentToken, nativeW, nativeH, ox, oy, inputTiming, closeStop)
 	}
 
 	// Ping ticker keeps the link alive through proxies.
@@ -375,12 +375,13 @@ func runDesktopSession(wsURL, sessionID, sessionMode, displayProtocol string, mo
 	}
 }
 
-func runDesktopInputChannel(wsURL, sessionID, inputToken string, frameW, frameH, originX, originY int, timing *desktopInputTiming, closeSession func()) {
+func runDesktopInputChannel(wsURL, sessionID, inputToken, agentToken string, frameW, frameH, originX, originY int, timing *desktopInputTiming, closeSession func()) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 
 	dialer := websocket.Dialer{HandshakeTimeout: 20 * time.Second}
-	conn, resp, err := dialer.Dial(wsURL, nil)
+	headers := http.Header{"Authorization": []string{"Bearer " + agentToken}}
+	conn, resp, err := dialer.Dial(wsURL, headers)
 	if err != nil {
 		status := 0
 		if resp != nil {
