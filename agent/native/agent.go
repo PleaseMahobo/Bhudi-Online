@@ -517,7 +517,7 @@ func runScript(payload map[string]any, timeoutSeconds int) map[string]any {
 		if shellName == "sh" {
 			cmd = exec.CommandContext(ctx, "/bin/sh", "-c", script)
 		} else {
-			cmd = exec.Command("/bin/bash", "-lc", script)
+			cmd = exec.CommandContext(ctx, "/bin/bash", "-lc", script)
 		}
 	}
 	var stdout, stderr bytes.Buffer
