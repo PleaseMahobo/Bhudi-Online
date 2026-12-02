@@ -127,7 +127,7 @@ jobs:
               agent_site = connection.execute(
                   text("SELECT site_id FROM agents WHERE id = :id"), {"id": agent_id}
               ).scalar_one()
-          assert revision == "rmm_phase1_org_site_device_agent", revision
+          assert revision == "rmm_phase2_hierarchy_integrity", revision
           assert str(device_org) == expected_org, device_org
           assert str(agent_org) == expected_org, agent_org
           assert agent_site is None, agent_site
