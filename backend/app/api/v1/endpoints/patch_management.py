@@ -130,7 +130,7 @@ def execute_rollout(
 
 
 @router.post("/rollouts/{rollout_id}/rollback", response_model=PatchRolloutResponse)
-def rollback_rollout(rollout_id: str, service: DeviceManagementService = Depends(_service), user=Depends(current_tenant_user)) -> PatchRolloutResponse:
+def rollback_rollout(rollout_id: str, service: DeviceManagementService = Depends(_service), user=Depends(current_tenant_user), _mfa_user=Depends(require_mfa_for_actions)) -> PatchRolloutResponse:
     rollout = service.rollback_rollout(UUID(rollout_id), tenant_id=user.tenant_id)
     if rollout is None:
         raise HTTPException(status_code=404, detail="rollout_not_found")
