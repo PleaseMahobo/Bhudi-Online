@@ -10,6 +10,7 @@ from app.core.dependencies import get_current_user
 from app.database.session import get_db
 from app.models.user import User
 from app.services.device_health_service import DeviceHealthService
+from app.services.device_access_service import DeviceAccessService
 
 router = APIRouter(prefix="/device-health", tags=["Device Health"])
 
@@ -95,6 +96,13 @@ def get_device_health(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    if current_user.tenant_id is None:
+        raise HTTPException(403, "Tenant context required")
+    try:
+        from uuid import UUID
+        DeviceAccessService(db).get_device(device_id=UUID(device_id), tenant_id=current_user.tenant_id)
+    except Exception:
+        raise HTTPException(404, "Device not found")
     snap = DeviceHealthService(db).get_health_snapshot(device_id)
     if not snap:
         raise HTTPException(404, "Device/agent not found or invalid id")
