@@ -14,6 +14,7 @@ from app.database.session import get_db
 from app.models.user import User
 from app.schemas.command import CommandCreateRequest
 from app.services.agent_dispatcher import AgentDispatcher
+from app.services.device_access_service import DeviceAccessService
 
 router = APIRouter(prefix="/commands", tags=["Commands"])
 
@@ -42,6 +43,7 @@ def queue_command(
             priority=request.priority,
             timeout_seconds=request.timeout_seconds,
             requires_reboot=request.requires_reboot,
+            tenant_id=_user.tenant_id,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -60,5 +62,8 @@ def list_agent_commands(
     db: Session = Depends(get_db),
     _user: User = Depends(get_current_user),
 ):
+    if _user.tenant_id is None:
+        raise HTTPException(status_code=403, detail="Tenant association required")
+    _, agent = DeviceAccessService(db).get_device_for_agent(agent_id=agent_id, tenant_id=_user.tenant_id)
     dispatcher = AgentDispatcher(db)
-    return dispatcher.get_pending_commands(agent_id)
+    return dispatcher.get_pending_commands(agent.id)
