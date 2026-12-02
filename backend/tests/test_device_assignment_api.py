@@ -39,16 +39,17 @@ def _client():
     db.add_all([tenant, other_tenant])
     db.flush()
     organization = Organization(
-        tenant_id=tenant.id, name="Org A", slug=f"org-a-{tenant.id.hex[:10]}"
+        tenant_id=tenant.id, name="Org A", slug=f"org-a-{tenant.id.hex[:10]}", created_at=datetime.now(timezone.utc), updated_at=datetime.now(timezone.utc)
     )
     foreign_org = Organization(
-        tenant_id=other_tenant.id, name="Foreign Org", slug=f"foreign-{other_tenant.id.hex[:10]}"
+        tenant_id=other_tenant.id, name="Foreign Org", slug=f"foreign-{other_tenant.id.hex[:10]}", created_at=datetime.now(timezone.utc), updated_at=datetime.now(timezone.utc)
     )
     db.add_all([organization, foreign_org])
     db.flush()
-    site = Site(tenant_id=tenant.id, organization_id=organization.id, name="Site A")
+    site = Site(tenant_id=tenant.id, organization_id=organization.id, name="Site A", created_at=datetime.now(timezone.utc), updated_at=datetime.now(timezone.utc))
     foreign_site = Site(
-        tenant_id=other_tenant.id, organization_id=foreign_org.id, name="Foreign Site"
+        tenant_id=other_tenant.id, organization_id=foreign_org.id, name="Foreign Site",
+        created_at=datetime.now(timezone.utc), updated_at=datetime.now(timezone.utc),
     )
     db.add_all([site, foreign_site])
     db.flush()
