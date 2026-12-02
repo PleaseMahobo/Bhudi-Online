@@ -452,7 +452,11 @@ class DeviceHealthService:
 
         agents = (
             self.db.query(Agent)
+            .join(Device, Device.id == Agent.device_id)
+            .filter(Device.tenant_id == Agent.tenant_id)
+            .filter(Agent.enabled.is_(True))
             .filter(Agent.revoked.is_(False))
+            .filter(Agent.quarantined.is_(False))
             .filter(Agent.status.in_(["online", "overdue", "unknown"]))
             .all()
         )
@@ -482,6 +486,7 @@ class DeviceHealthService:
 
         devices = (
             self.db.query(Device)
+            .filter(Device.tenant_id.is_not(None))
             .filter(Device.status.in_(["online", "overdue", "unknown"]))
             .all()
         )
