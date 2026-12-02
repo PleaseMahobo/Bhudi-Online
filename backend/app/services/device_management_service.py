@@ -25,6 +25,7 @@ from app.models.device_management import (
     PatchRollout,
 )
 from app.services.agent_dispatcher import AgentDispatcher
+from app.services.device_access_service import DeviceAccessService
 
 
 class DeviceManagementService:
@@ -179,10 +180,21 @@ class DeviceManagementService:
         self.db.refresh(ring)
         return ring
 
-    def create_rollout(self, *, name: str, ring_id: UUID, device_ids: list[str]) -> PatchRollout:
+    def create_rollout(self, *, name: str, ring_id: UUID, device_ids: list[str], tenant_id: UUID) -> PatchRollout:
         ring = self.db.get(PatchRing, ring_id)
         if ring is None:
             raise ValueError("patch_ring_not_found")
+
+        if not device_ids:
+            raise ValueError("rollout_requires_devices")
+        for device_ref in device_ids:
+            try:
+                DeviceAccessService(self.db).get_agent_for_device(
+                    device_id=UUID(str(device_ref)),
+                    tenant_id=tenant_id,
+                )
+            except Exception as exc:
+                raise ValueError("rollout_device_not_owned_or_agent_unavailable") from exc
 
         policy = self.db.query(DevicePolicy).filter(DevicePolicy.name == "Critical Only").first()
         if policy is not None:
@@ -196,41 +208,20 @@ class DeviceManagementService:
         self.db.refresh(rollout)
         return rollout
 
-    def _resolve_agent(self, device_ref: str) -> Agent | None:
+    def _resolve_agent(self, device_ref: str, tenant_id: UUID) -> Agent | None:
         """Resolve patch targets only through canonical Device -> Agent ownership."""
         ref = (device_ref or "").strip()
         if not ref:
             return None
         try:
             uid = UUID(ref)
-        except ValueError:
+            _device, agent = DeviceAccessService(self.db).get_agent_for_device(
+                device_id=uid,
+                tenant_id=tenant_id,
+            )
+            return agent
+        except Exception:
             return None
-
-        device = self.db.get(Device, uid)
-        if device is None:
-            # Transitional compatibility for callers passing Agent IDs: map
-            # them to their attached Device, but never dispatch by Agent alone.
-            agent = self.db.get(Agent, uid)
-            if agent is None or agent.device_id is None:
-                return None
-            device = self.db.get(Device, agent.device_id)
-        if device is None or device.tenant_id is None:
-            return None
-
-        agent = (
-            self.db.query(Agent)
-            .filter(Agent.device_id == device.id)
-            .one_or_none()
-        )
-        if (
-            agent is None
-            or agent.tenant_id != device.tenant_id
-            or not agent.enabled
-            or agent.revoked
-            or agent.quarantined
-        ):
-            return None
-        return agent
 
 
     def execute_rollout(
@@ -240,6 +231,7 @@ class DeviceManagementService:
         action: str = "install",
         payload: dict[str, Any] | None = None,
         requested_by: UUID | None = None,
+        tenant_id: UUID,
     ) -> tuple[PatchRollout | None, dict[str, Any]]:
         rollout = self.db.get(PatchRollout, rollout_id)
         if rollout is None:
@@ -265,7 +257,7 @@ class DeviceManagementService:
             command_types = ["patch_install"]
 
         for device_ref in rollout.device_ids or []:
-            agent = self._resolve_agent(str(device_ref))
+            agent = self._resolve_agent(str(device_ref), tenant_id)
             if agent is None:
                 skipped.append({"device_id": str(device_ref), "reason": "agent_not_found"})
                 continue
@@ -284,6 +276,7 @@ class DeviceManagementService:
                         priority=8,
                         timeout_seconds=timeout,
                         requires_reboot=cmd_type == "patch_install",
+                        tenant_id=tenant_id,
                     )
                     queued.append(
                         {
@@ -324,10 +317,18 @@ class DeviceManagementService:
         }
         return rollout, summary
 
-    def rollback_rollout(self, rollout_id: UUID) -> PatchRollout | None:
+    def rollback_rollout(self, rollout_id: UUID, *, tenant_id: UUID) -> PatchRollout | None:
         rollout = self.db.get(PatchRollout, rollout_id)
         if rollout is None:
             return None
+        for device_ref in rollout.device_ids or []:
+            try:
+                DeviceAccessService(self.db).get_device(
+                    device_id=UUID(str(device_ref)),
+                    tenant_id=tenant_id,
+                )
+            except Exception:
+                return None
         rollout.status = "rolled_back"
         self.db.commit()
         self.db.refresh(rollout)
@@ -361,14 +362,17 @@ class DeviceManagementService:
             "raw": True,
         }
 
-    def _live_agent_patch_compliance(self) -> dict[str, Any]:
+    def _live_agent_patch_compliance(self, tenant_id: UUID) -> dict[str, Any]:
         """
         Latest successful patch_scan per agent (from agent_commands).
         Devices with 0 missing updates are compliant.
         """
         scans = (
             self.db.query(AgentCommand)
+            .join(Agent, Agent.id == AgentCommand.agent_id)
+            .join(Device, Device.id == Agent.device_id)
             .filter(
+                Device.tenant_id == tenant_id,
                 AgentCommand.command_type.in_(["patch_scan", "PATCH_SCAN"]),
                 AgentCommand.status == CommandStatus.COMPLETED.value,
                 AgentCommand.exit_code == 0,
@@ -436,8 +440,14 @@ class DeviceManagementService:
             "source": "agent_patch_scan",
         }
 
-    def compliance_summary(self) -> dict[str, Any]:
-        rollouts = self.db.query(PatchRollout).all()
+    def compliance_summary(self, tenant_id: UUID) -> dict[str, Any]:
+        tenant_device_ids = {
+            str(row[0]) for row in self.db.query(Device.id).filter(Device.tenant_id == tenant_id).all()
+        }
+        rollouts = [
+            rollout for rollout in self.db.query(PatchRollout).all()
+            if rollout.device_ids and all(str(device_id) in tenant_device_ids for device_id in rollout.device_ids)
+        ]
         evidence = []
         for rollout in rollouts:
             evidence.append(
@@ -455,7 +465,7 @@ class DeviceManagementService:
                 }
             )
 
-        live = self._live_agent_patch_compliance()
+        live = self._live_agent_patch_compliance(tenant_id)
 
         return {
             "summary": {
