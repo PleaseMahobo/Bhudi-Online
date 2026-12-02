@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import uuid
+from datetime import datetime, timezone
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -39,13 +40,15 @@ def _build_client(user_tenant_override: uuid.UUID | None = None) -> TestClient:
     agent_id = uuid.UUID(TEST_AGENT_ID)
 
     session = session_factory()
-    tenant = Tenant(name="Remote Test Tenant")
+    tenant = Tenant(id=uuid.uuid4(), name="Remote Test Tenant", created_at=datetime.now(timezone.utc))
     session.add(tenant)
     session.flush()
     organization = Organization(
         tenant_id=tenant.id,
         name="Remote Test Organization",
         slug=f"remote-test-{tenant.id.hex[:12]}",
+        created_at=datetime.now(timezone.utc),
+        updated_at=datetime.now(timezone.utc),
     )
     session.add(organization)
     session.flush()
@@ -55,6 +58,8 @@ def _build_client(user_tenant_override: uuid.UUID | None = None) -> TestClient:
         organization_id=organization.id,
         hostname="remote-agent-01",
         status="online",
+        created_at=datetime.now(timezone.utc),
+        last_seen=datetime.now(timezone.utc),
     )
     session.add(device)
     session.add(
@@ -67,6 +72,10 @@ def _build_client(user_tenant_override: uuid.UUID | None = None) -> TestClient:
             platform="windows",
             approved=True,
             enabled=True,
+            revoked=False,
+            quarantined=False,
+            registered_at=datetime.now(timezone.utc),
+            last_seen=datetime.now(timezone.utc),
             command_timeout=300,
         )
     )
