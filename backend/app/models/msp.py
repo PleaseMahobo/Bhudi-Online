@@ -16,6 +16,7 @@ from sqlalchemy import (
     Boolean,
     DateTime,
     ForeignKey,
+    ForeignKeyConstraint,
     Index,
     Integer,
     Numeric,
@@ -135,6 +136,11 @@ class Site(Base):
             "organization_id", "code", name="uq_sites_org_code"
         ),
         UniqueConstraint("id", "organization_id", "tenant_id", name="uq_sites_id_org_tenant"),
+        ForeignKeyConstraint(
+            ["organization_id", "tenant_id"],
+            ["organizations.id", "organizations.tenant_id"],
+            name="fk_sites_org_tenant_consistent",
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
