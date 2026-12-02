@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
 from app.core.dependencies import current_tenant_user
+from app.core.access_tiers import require_mfa_for_actions
 from app.database.session import get_db
 from app.models.software_deployment import DeploymentJob, DeploymentTarget
 from app.schemas.software_deployment import (
@@ -75,6 +76,7 @@ def create_package(
     payload: SoftwarePackageCreate,
     db: Session = Depends(get_db),
     user=Depends(current_tenant_user),
+    _mfa_user=Depends(require_mfa_for_actions),
 ):
     payload = payload.model_copy(update={"tenant_id": user.tenant_id})
     return SoftwareDeploymentService(db).create_package(payload)
@@ -133,6 +135,7 @@ def create_job(
     payload: DeploymentJobCreate,
     db: Session = Depends(get_db),
     user=Depends(current_tenant_user),
+    _mfa_user=Depends(require_mfa_for_actions),
 ):
     _require_package(db, payload.package_id, user.tenant_id)
     if not payload.device_ids or payload.hostnames:
@@ -188,7 +191,7 @@ def update_job(
 
 
 @router.post("/jobs/{job_id}/start", response_model=DeploymentJobResponse)
-def start_job(job_id: UUID, db: Session = Depends(get_db), user=Depends(current_tenant_user)):
+def start_job(job_id: UUID, db: Session = Depends(get_db), user=Depends(current_tenant_user), _mfa_user=Depends(require_mfa_for_actions)):
     _require_job(db, job_id, user.tenant_id)
     try:
         job = SoftwareDeploymentService(db).start_job(job_id)
@@ -200,7 +203,7 @@ def start_job(job_id: UUID, db: Session = Depends(get_db), user=Depends(current_
 
 
 @router.post("/jobs/{job_id}/cancel", response_model=DeploymentJobResponse)
-def cancel_job(job_id: UUID, db: Session = Depends(get_db), user=Depends(current_tenant_user)):
+def cancel_job(job_id: UUID, db: Session = Depends(get_db), user=Depends(current_tenant_user), _mfa_user=Depends(require_mfa_for_actions)):
     _require_job(db, job_id, user.tenant_id)
     job = SoftwareDeploymentService(db).cancel_job(job_id)
     if job is None:
@@ -229,6 +232,7 @@ def rollback_job(
     payload: RollbackRequest,
     db: Session = Depends(get_db),
     user=Depends(current_tenant_user),
+    _mfa_user=Depends(require_mfa_for_actions),
 ):
     _require_job(db, job_id, user.tenant_id)
     try:
