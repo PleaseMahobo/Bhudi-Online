@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from typing import Any
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
@@ -25,7 +26,7 @@ def device_metrics_history(
     user=Depends(current_tenant_user),
 ) -> dict[str, Any]:
     try:
-        device_uuid = __import__("uuid").UUID(device_id)
+        device_uuid = UUID(device_id)
     except ValueError:
         raise HTTPException(status_code=404, detail="Device not found")
     _device, agent = DeviceAccessService(db).get_agent_for_device(
