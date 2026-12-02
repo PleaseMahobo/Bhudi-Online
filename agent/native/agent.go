@@ -278,8 +278,13 @@ func pollCommands(client *http.Client, server string, ident identity) ([]command
 	// Agent polling uses the agent-authenticated pending endpoint. The generic
 	// /commands endpoint is a portal/history endpoint and may require a user
 	// session, which caused a healthy agent to receive a misleading HTTP 401.
-	url := fmt.Sprintf("%s/api/v1/runtime/agents/%s/commands/pending?agent_token=%s", server, ident.AgentID, ident.AgentToken)
-	res, err := client.Get(url)
+	url := fmt.Sprintf("%s/api/v1/runtime/agents/%s/commands/pending", server, ident.AgentID)
+	req, err := http.NewRequest(http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+ident.AgentToken)
+	res, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -298,10 +303,16 @@ func pollCommands(client *http.Client, server string, ident identity) ([]command
 }
 
 func postResult(client *http.Client, server string, ident identity, commandID string, exitCode int, stdout, stderr string) error {
-	url := fmt.Sprintf("%s/api/v1/runtime/agents/%s/commands/%s/result?agent_token=%s", server, ident.AgentID, commandID, ident.AgentToken)
+	url := fmt.Sprintf("%s/api/v1/runtime/agents/%s/commands/%s/result", server, ident.AgentID, commandID)
 	body := map[string]any{"exit_code": exitCode, "stdout": stdout, "stderr": stderr}
 	b, _ := json.Marshal(body)
-	res, err := client.Post(url, "application/json", bytes.NewReader(b))
+	req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(b))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+ident.AgentToken)
+	res, err := client.Do(req)
 	if err != nil {
 		return err
 	}
