@@ -94,6 +94,8 @@ class AgentEnrollmentService:
                 status="online",
                 # Visible in portal immediately; heartbeat keeps enabled=True.
                 enabled=True,
+                quarantined=False,
+                revoked=False,
                 registered_at=now,
                 last_seen=now,
                 last_heartbeat=now,
@@ -109,6 +111,8 @@ class AgentEnrollmentService:
             existing.last_seen = now
             existing.last_heartbeat = now
             existing.revoked = False
+            existing.quarantined = False
+            existing.enabled = True
             existing.enrollment_token = agent_token
 
         # Phase 1 canonical RMM mapping: enrollment establishes the
