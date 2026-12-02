@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.database.session import get_db
 from app.core.dependencies import current_tenant_user
+from app.core.access_tiers import require_mfa_for_actions
 from app.schemas.device_management import PatchRingResponse, PatchRolloutResponse
 from app.services.device_management_service import DeviceManagementService
 
@@ -74,7 +75,7 @@ def create_ring(payload: PatchRingRequest, service: DeviceManagementService = De
 
 
 @router.post("/rollouts", response_model=PatchRolloutResponse)
-def create_rollout(payload: PatchRolloutRequest, service: DeviceManagementService = Depends(_service), user=Depends(current_tenant_user)) -> PatchRolloutResponse:
+def create_rollout(payload: PatchRolloutRequest, service: DeviceManagementService = Depends(_service), user=Depends(current_tenant_user), _mfa_user=Depends(require_mfa_for_actions)) -> PatchRolloutResponse:
     try:
         rollout = service.create_rollout(name=payload.name, ring_id=UUID(payload.ring_id), device_ids=payload.device_ids, tenant_id=user.tenant_id)
     except ValueError as exc:
@@ -95,6 +96,7 @@ def execute_rollout(
     body: PatchRolloutExecuteRequest | None = None,
     service: DeviceManagementService = Depends(_service),
     user=Depends(current_tenant_user),
+    _mfa_user=Depends(require_mfa_for_actions),
 ) -> dict[str, Any]:
     """
     Queue patch_scan and/or patch_install on each device in the rollout.
