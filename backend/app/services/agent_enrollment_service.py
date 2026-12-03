@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from app.models.agent import Agent
 from app.models.agent_enrollment import AgentEnrollment
 from app.models.device import Device
-from app.models.msp import Organization
+from app.models.msp import Organization, Site
 from app.models.tenant import Tenant
 from app.services.entitlement_service import EntitlementService
 
@@ -46,6 +46,34 @@ class AgentEnrollmentService:
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid enrollment credentials")
         return record
 
+    def _resolve_site(self, tenant_id: uuid.UUID, organization_id: uuid.UUID | None) -> Site:
+        """Prefer an existing non-default site, else Default Site, else create Default Site."""
+        sites = list(
+            self.db.scalars(
+                select(Site).where(Site.tenant_id == tenant_id).order_by(Site.created_at)
+            )
+        )
+        if sites:
+            non_default = [s for s in sites if s.name != "Default Site"]
+            return non_default[0] if non_default else sites[0]
+
+        if organization_id is None:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Tenant has no organization; cannot assign site",
+            )
+
+        site = Site(
+            id=uuid.uuid4(),
+            tenant_id=tenant_id,
+            organization_id=organization_id,
+            name="Default Site",
+            enabled=True,
+        )
+        self.db.add(site)
+        self.db.flush()
+        return site
+
     def enroll_agent(
         self,
         *,
@@ -72,6 +100,11 @@ class AgentEnrollmentService:
         now = datetime.now(timezone.utc)
         agent_token = existing.enrollment_token if existing is not None and existing.enrollment_token else str(uuid.uuid4())
 
+        organization = self.db.scalar(
+            select(Organization).where(Organization.tenant_id == tenant.id)
+        )
+        site = self._resolve_site(tenant.id, organization.id if organization else None)
+
         if existing is None:
             existing = Agent(
                 id=uuid.uuid4(),
@@ -80,12 +113,13 @@ class AgentEnrollmentService:
                 platform=platform,
                 machine_guid=normalized_guid,
                 tenant_id=tenant.id,
+                organization_id=organization.id if organization else None,
+                site_id=site.id,
                 enrollment_token=agent_token,
                 registration_state="approved",
                 approved=True,
                 trusted=False,
                 status="online",
-                # Visible in portal immediately; heartbeat keeps enabled=True.
                 enabled=True,
                 registered_at=now,
                 last_seen=now,
@@ -103,26 +137,20 @@ class AgentEnrollmentService:
             existing.last_heartbeat = now
             existing.revoked = False
             existing.enrollment_token = agent_token
+            existing.tenant_id = tenant.id
+            if organization is not None:
+                existing.organization_id = organization.id
+            if existing.site_id is None:
+                existing.site_id = site.id
 
-        # Phase 1 canonical RMM mapping: enrollment establishes the
-        # Organization -> Device -> Agent chain. Site remains nullable until
-        # an operator assigns the device to a specific site.
-        organization = self.db.query(Organization).filter(
-            Organization.tenant_id == tenant.id
-        ).first()
-        if organization is not None:
-            existing.organization_id = organization.id
-
-        device = self.db.get(Device, existing.device_id) if existing.device_id else None
-        if device is None:
-            # Use the persistent Agent id as the initial Device identity so
-            # legacy runtime/device lookups remain stable during migration.
-            device = self.db.get(Device, existing.id)
+        # Keep a devices projection row (same id as agent) for legacy child FKs
+        device = self.db.get(Device, existing.id)
         if device is None:
             device = Device(
                 id=existing.id,
                 tenant_id=tenant.id,
                 organization_id=organization.id if organization else None,
+                site_id=site.id,
                 hostname=hostname,
                 status="online",
                 agent_version=agent_version,
@@ -134,16 +162,13 @@ class AgentEnrollmentService:
             device.tenant_id = tenant.id
             if organization is not None:
                 device.organization_id = organization.id
+            device.site_id = site.id
             device.hostname = hostname
             device.status = "online"
             device.agent_version = agent_version
             device.version = agent_version
             device.last_seen = now
 
-        existing.device_id = device.id
-        existing.site_id = device.site_id
-
-        # Seat check: supportable only within paid device_limit
         EntitlementService(self.db).assign_supportable_on_enroll(tenant.id, existing)
 
         if enrollment.agent_id is None:
