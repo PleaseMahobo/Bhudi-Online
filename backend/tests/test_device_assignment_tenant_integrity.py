@@ -34,7 +34,7 @@ def _client():
     org_a, org_b = uuid.uuid4(), uuid.uuid4()
     site_a, site_b = uuid.uuid4(), uuid.uuid4()
     device_id = uuid.uuid4()
-    user = User(id=uuid.uuid4(), email="tenant-a@example.com", active=True, tenant_id=tenant_a)
+    user = User(id=uuid.uuid4(), email="tenant-a@example.com", password_hash="test-password-hash", active=True, tenant_id=tenant_a)
 
     db = factory()
     db.add_all([
