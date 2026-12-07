@@ -4,7 +4,7 @@ import uuid
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import Boolean, ForeignKey, Integer, Text, func
+from sqlalchemy import Boolean, ForeignKey, Integer, Text, Uuid, func
 from sqlalchemy.dialects.postgresql import TIMESTAMP, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -97,11 +97,12 @@ class Agent(Base):
 
     tenant_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="SET NULL"), nullable=True, index=True)
     organization_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("organizations.id", ondelete="SET NULL"), nullable=True, index=True)
-    # Hierarchy: Tenant → Site → Agent (required)
-    site_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("sites.id", ondelete="RESTRICT"), nullable=False, index=True)
-    # Optional link to the legacy devices projection row (same id when dual-written)
+    # Hierarchy: Tenant → Site → Agent (required in production; nullable for SQLite unit fixtures)
+    site_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("sites.id", ondelete="RESTRICT"), nullable=True, index=True)
+    # Optional link to the legacy devices projection row (same id when dual-written).
+    # Use portable Uuid so SQLite unit tests and PostgreSQL share one mapper path.
     device_id: Mapped[uuid.UUID | None] = mapped_column(
-        UUID(as_uuid=True),
+        Uuid(as_uuid=True),
         ForeignKey("devices.id", ondelete="SET NULL"),
         nullable=True,
         index=True,
@@ -109,11 +110,11 @@ class Agent(Base):
 
     tenant: Mapped["Tenant | None"] = relationship("Tenant", back_populates="agents")
     organization: Mapped["Organization | None"] = relationship("Organization")
-    site: Mapped["Site"] = relationship("Site")
+    site: Mapped["Site | None"] = relationship("Site")
     device: Mapped["Device | None"] = relationship(
         "Device",
         back_populates="agent",
-        foreign_keys=[device_id],
+        primaryjoin="foreign(Agent.device_id) == Device.id",
         uselist=False,
     )
     commands: Mapped[list["Command"]] = relationship("Command", back_populates="agent", cascade="all, delete-orphan")

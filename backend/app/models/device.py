@@ -182,7 +182,7 @@ class Device(Base):
     metrics: Mapped[list["DeviceMetric"]] = relationship(
         back_populates="device",
         cascade="all, delete-orphan",
- )
+    )
 
     telemetry: Mapped[list["Telemetry"]] = relationship(
         back_populates="device",
@@ -206,11 +206,12 @@ class Device(Base):
         cascade="all, delete-orphan",
     )
 
-    # Bidirectional link: Agent.device_id → Device.id
+    # Reverse side of Agent.device_id → Device.id. Explicit primaryjoin avoids
+    # NoForeignKeysError when metadata is copied for SQLite bootstrap/tests.
     agent: Mapped["Agent | None"] = relationship(
         "Agent",
         back_populates="device",
-        foreign_keys="Agent.device_id",
+        primaryjoin="Device.id == foreign(Agent.device_id)",
         uselist=False,
     )
 
