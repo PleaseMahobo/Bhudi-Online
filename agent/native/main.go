@@ -72,7 +72,7 @@ func main() {
 			fatal(fmt.Errorf("desktop-worker session URL: %w", err))
 		}
 		fmt.Printf("[remote-desktop] interactive worker starting session=%s agent=%s monitor=%d\n", sessionID, ident.AgentID, monitor)
-		runDesktopSession(wsURL, sessionID, mode, protocol, monitor, inputToken)
+		runDesktopSession(wsURL, sessionID, mode, protocol, monitor, inputToken, ident.AgentToken)
 	case "run":
 		runAgent(parseRunFlags(os.Args[2:]))
 	case "version", "-v", "--version":
