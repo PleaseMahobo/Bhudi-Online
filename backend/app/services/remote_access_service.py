@@ -4,9 +4,12 @@ import uuid
 from typing import Any
 
 from sqlalchemy.orm import Session
+from fastapi import HTTPException
 
 from app.models.agent_command import AgentCommand
+from app.models.user import User
 from app.services.agent_dispatcher import AgentDispatcher
+from app.services.device_access_service import DeviceAccessService
 from app.services.remote_session_manager import RemoteSessionState, remote_session_manager
 
 
@@ -26,9 +29,15 @@ REMOTE_ACCESS_COMMAND_TYPES = {
 
 
 class RemoteAccessService:
-    def __init__(self, db: Session):
+    def __init__(self, db: Session, user: User):
         self.db = db
+        self.user = user
         self.dispatcher = AgentDispatcher(db)
+        self.device_access = DeviceAccessService(db)
+
+    def authorize_agent(self, agent_id: uuid.UUID):
+        # Resolve the Agent only through an authorized canonical Device.
+        return self.device_access.require_agent_access(self.user, agent_id)
 
     def list_capabilities(self) -> list[dict[str, Any]]:
         return [
@@ -109,6 +118,7 @@ class RemoteAccessService:
         session_id: str | None = None,
         command_id: uuid.UUID | None = None,
     ) -> RemoteSessionState:
+        self.authorize_agent(agent_id)
         return remote_session_manager.create_session(
             agent_id=agent_id,
             session_type=session_type,
@@ -118,7 +128,14 @@ class RemoteAccessService:
         )
 
     def get_session(self, session_id: uuid.UUID | str) -> RemoteSessionState | None:
-        return remote_session_manager.get_session(session_id)
+        session = remote_session_manager.get_session(session_id)
+        if session is None:
+            return None
+        try:
+            self.authorize_agent(uuid.UUID(session.agent_id))
+        except (ValueError, HTTPException):
+            return None
+        return session
 
     def attach_session_to_command(self, session_id: uuid.UUID | str, command_id: uuid.UUID) -> RemoteSessionState | None:
         return remote_session_manager.attach_command(session_id, command_id)
@@ -134,6 +151,7 @@ class RemoteAccessService:
         requested_by: uuid.UUID | None = None,
         requires_reboot: bool = False,
     ) -> AgentCommand:
+        self.authorize_agent(agent_id)
         command_type = REMOTE_ACCESS_COMMAND_TYPES[operation]
         enriched_payload = {"operation": operation, **payload}
         if operation == "remote_desktop":
@@ -145,14 +163,18 @@ class RemoteAccessService:
             agent_id=agent_id,
             command_type=command_type,
             payload=enriched_payload,
-            requested_by=requested_by,
+            requested_by=requested_by or self.user.id,
             priority=priority,
             timeout_seconds=timeout_seconds,
             requires_reboot=requires_reboot,
         )
 
     def get_operation(self, command_id: uuid.UUID) -> AgentCommand | None:
-        return self.db.get(AgentCommand, command_id)
+        command = self.db.get(AgentCommand, command_id)
+        if command is None:
+            return None
+        self.authorize_agent(command.agent_id)
+        return command
 
     def is_remote_access_command(self, command: AgentCommand) -> bool:
         return command.command_type in set(REMOTE_ACCESS_COMMAND_TYPES.values())
