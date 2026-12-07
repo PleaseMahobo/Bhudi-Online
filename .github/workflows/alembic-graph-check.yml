@@ -44,12 +44,14 @@ jobs:
           python -m pip install -r requirements.txt
       - name: Validate migration graph
         run: |
-          alembic heads
+          heads="$(alembic heads)"
+          printf '%s\n' "$heads"
           alembic branches
           alembic history --verbose
-          count=$(alembic heads | grep -F -c '(head)' || true)
+          count="$(printf '%s\n' "$heads" | grep -F -c '(head)' || true)"
           echo "Alembic head count: $count"
           test "$count" -eq 1
+          printf '%s\n' "$heads" | grep -Fq 'rmm_phase2_hierarchy_integrity'
       - name: Prepare pre-RMM schema baseline in disposable PostgreSQL
         run: |
           python - <<'PY'
