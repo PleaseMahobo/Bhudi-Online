@@ -60,6 +60,9 @@ def _build_client(*, agent_tenant_id: uuid.UUID | None = None):
             trusted=True,
             registration_state="approved",
             enabled=True,
+            revoked=False,
+            quarantined=False,
+            trust_level="trusted",
             command_timeout=300,
         )
     )
