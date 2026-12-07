@@ -4,15 +4,13 @@ import json, os, secrets, uuid
 from datetime import datetime, timezone
 from pathlib import Path as _Path
 from typing import Any
-from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, Header, HTTPException, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 from app.core.access_tiers import require_mfa_for_actions
 from app.database.session import get_db
 from app.models.agent import Agent
 from app.models.device import Device
-from app.models.msp import Organization, Site
 from app.models.user import User
 from app.state import device_state
 from app.services.remote_session_manager import remote_session_manager
@@ -69,31 +67,6 @@ def _require_agent_token(agent_id: str, agent_token: str | None) -> dict[str, An
     agent=_agents.get(agent_id); stored_token=agent.get("agent_token") if agent else None
     if not agent or not agent_token or not stored_token or not secrets.compare_digest(agent_token, stored_token): raise HTTPException(status_code=401, detail="Invalid agent credentials")
     return agent
-
-def _resolve_site_id(db: Session, tenant_id: uuid.UUID | None) -> uuid.UUID | None:
-    if tenant_id is None:
-        return None
-    site = db.scalar(
-        select(Site)
-        .where(Site.tenant_id == tenant_id)
-        .order_by(Site.created_at)
-    )
-    if site is not None:
-        return site.id
-    organization = db.scalar(select(Organization).where(Organization.tenant_id == tenant_id))
-    if organization is None:
-        return None
-    site = Site(
-        id=uuid.uuid4(),
-        tenant_id=tenant_id,
-        organization_id=organization.id,
-        name="Default Site",
-        enabled=True,
-    )
-    db.add(site)
-    db.flush()
-    return site.id
-
 def _sync_enterprise_agent(agent: dict[str, Any], db: Session) -> None:
     try:
         agent_id = uuid.UUID(str(agent["agent_id"]))
@@ -103,20 +76,7 @@ def _sync_enterprise_agent(agent: dict[str, Any], db: Session) -> None:
         agent_version = str(agent.get("agent_version") or "1.0.0")
         hostname = str(agent.get("hostname") or agent_id)
 
-        organization = None
-        if tenant_id is not None:
-            organization = db.scalar(select(Organization).where(Organization.tenant_id == tenant_id))
-
-        site_id = None
-        if row is not None and getattr(row, "site_id", None) is not None:
-            site_id = row.site_id
-        else:
-            site_id = _resolve_site_id(db, tenant_id)
-
         if row is None:
-            if site_id is None:
-                print("[runtime] enterprise agent sync skipped: no site for tenant")
-                return
             row = Agent(
                 id=agent_id,
                 hostname=hostname,
@@ -127,8 +87,6 @@ def _sync_enterprise_agent(agent: dict[str, Any], db: Session) -> None:
                 approved=True,
                 trusted=True,
                 tenant_id=tenant_id,
-                organization_id=organization.id if organization else None,
-                site_id=site_id,
                 status="online",
                 enabled=True,
                 registered_at=now,
@@ -142,10 +100,6 @@ def _sync_enterprise_agent(agent: dict[str, Any], db: Session) -> None:
             row.platform = agent.get("platform") or row.platform
             if tenant_id and getattr(row, "tenant_id", None) is None:
                 row.tenant_id = tenant_id
-            if organization is not None and getattr(row, "organization_id", None) is None:
-                row.organization_id = organization.id
-            if site_id is not None and getattr(row, "site_id", None) is None:
-                row.site_id = site_id
             row.enrollment_token = agent.get("agent_token") or row.enrollment_token
             row.status = "online"
             row.last_seen = now
@@ -155,25 +109,29 @@ def _sync_enterprise_agent(agent: dict[str, Any], db: Session) -> None:
                 row.registration_state = "approved"
                 row.approved = True
                 row.trusted = True
-            if agent.get("ip_address"):
-                row.ip_address = agent["ip_address"]
 
-        # devices projection: same id as agent for legacy child tables
-        projected_device = db.get(Device, agent_id)
+        # Keep the legacy devices projection synchronized with the canonical
+        # persistent Agent row. Runtime enrollment historically updated
+        # public.agents but left public.devices.agent_version NULL, which made
+        # the portal show a blank/unknown agent version. Prefer an explicit
+        # Agent.device_id; for legacy runtime rows, the agent/device IDs are
+        # intentionally identical, so use that identity only when the device
+        # exists and belongs to the same tenant.
+        projected_device = None
+        device_id = getattr(row, "device_id", None)
+        if device_id is not None:
+            projected_device = db.get(Device, device_id)
         if projected_device is None:
-            projected_device = Device(
-                id=agent_id,
-                tenant_id=tenant_id,
-                organization_id=organization.id if organization else None,
-                site_id=site_id,
-                hostname=hostname,
-                status="online",
-                agent_version=agent_version,
-                version=agent_version,
-                last_seen=now,
-            )
-            db.add(projected_device)
-        else:
+            candidate = db.get(Device, agent_id)
+            if candidate is not None and (
+                tenant_id is None
+                or getattr(candidate, "tenant_id", None) in (None, tenant_id)
+            ):
+                projected_device = candidate
+                if getattr(row, "device_id", None) is None:
+                    row.device_id = candidate.id
+
+        if projected_device is not None:
             projected_device.agent_version = agent_version
             projected_device.version = agent_version
             projected_device.hostname = hostname
@@ -183,10 +141,6 @@ def _sync_enterprise_agent(agent: dict[str, Any], db: Session) -> None:
                 projected_device.ip_address = agent["ip_address"]
             if tenant_id and getattr(projected_device, "tenant_id", None) is None:
                 projected_device.tenant_id = tenant_id
-            if site_id is not None:
-                projected_device.site_id = site_id
-            if organization is not None:
-                projected_device.organization_id = organization.id
 
         db.commit()
     except Exception as exc:
