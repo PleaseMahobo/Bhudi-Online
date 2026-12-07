@@ -24,7 +24,8 @@ if TYPE_CHECKING:
     from .incident import Incident
     from .response_action import ResponseAction
     from .script_task import ScriptTask
-    
+
+
 class Device(Base):
     __tablename__ = "devices"
 
@@ -161,7 +162,7 @@ class Device(Base):
     actions: Mapped[list["Action"]] = relationship(
         back_populates="device",
     )
-    
+
     @property
     def commands(self) -> list["Command"]:
         if self.agent is None:
@@ -181,35 +182,35 @@ class Device(Base):
     metrics: Mapped[list["DeviceMetric"]] = relationship(
         back_populates="device",
         cascade="all, delete-orphan",
-    )
-    
+ )
+
     telemetry: Mapped[list["Telemetry"]] = relationship(
         back_populates="device",
         cascade="all, delete-orphan",
     )
-    
+
     incidents: Mapped[list["Incident"]] = relationship(
         "Incident",
         back_populates="device",
         cascade="all, delete-orphan",
     )
-    
+
     response_actions: Mapped[list["ResponseAction"]] = relationship(
         "ResponseAction",
         back_populates="device",
         cascade="all, delete-orphan",
     )
-    
+
     script_tasks: Mapped[list["ScriptTask"]] = relationship(
         back_populates="device",
         cascade="all, delete-orphan",
     )
-    
+
+    # Bidirectional link: Agent.device_id → Device.id
     agent: Mapped["Agent | None"] = relationship(
         "Agent",
         back_populates="device",
-        cascade="all, delete-orphan",
-        single_parent=True,
+        foreign_keys="Agent.device_id",
         uselist=False,
     )
 
