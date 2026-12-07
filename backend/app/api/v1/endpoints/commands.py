@@ -14,6 +14,7 @@ from app.database.session import get_db
 from app.models.user import User
 from app.schemas.command import CommandCreateRequest
 from app.services.agent_dispatcher import AgentDispatcher
+from app.services.device_access_service import DeviceAccessService
 
 router = APIRouter(prefix="/commands", tags=["Commands"])
 
@@ -32,13 +33,14 @@ def queue_command(
         # FastAPI-compatible 422 body (same shape as Pydantic request validation)
         raise RequestValidationError(payload_errors)
 
+    DeviceAccessService(db).require_agent_access(_user, request.agent_id)
     dispatcher = AgentDispatcher(db)
     try:
         command = dispatcher.queue_command(
             agent_id=request.agent_id,
             command_type=request.command_type.strip().lower(),
             payload=normalized_payload,
-            requested_by=request.requested_by or getattr(_user, "id", None),
+            requested_by=_user.id,
             priority=request.priority,
             timeout_seconds=request.timeout_seconds,
             requires_reboot=request.requires_reboot,
@@ -60,5 +62,6 @@ def list_agent_commands(
     db: Session = Depends(get_db),
     _user: User = Depends(get_current_user),
 ):
+    DeviceAccessService(db).require_agent_access(_user, agent_id)
     dispatcher = AgentDispatcher(db)
     return dispatcher.get_pending_commands(agent_id)

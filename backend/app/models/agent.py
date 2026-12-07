@@ -14,6 +14,7 @@ from app.models.msp import Organization, Site
 if TYPE_CHECKING:
     from .agent_command import AgentCommand
     from .command import Command
+    from .device import Device
     from .tenant import Tenant
     from .msp import Organization, Site
 
@@ -76,8 +77,6 @@ class Agent(Base):
     last_logged_on_user: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     health_score: Mapped[int] = mapped_column(Integer, nullable=False, server_default="100")
-    consecutive_misses: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
-    missed_heartbeats: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="true")
     tamper_protection: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false")
     quarantined: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false")
@@ -96,11 +95,12 @@ class Agent(Base):
 
     tenant_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="SET NULL"), nullable=True, index=True)
     organization_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("organizations.id", ondelete="SET NULL"), nullable=True, index=True)
-    # Hierarchy: Tenant → Site → Agent (required)
-    site_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("sites.id", ondelete="RESTRICT"), nullable=False, index=True)
+    site_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("sites.id", ondelete="SET NULL"), nullable=True, index=True)
+    device_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("devices.id", ondelete="CASCADE"), nullable=True, unique=True, index=True)
 
     tenant: Mapped["Tenant | None"] = relationship("Tenant", back_populates="agents")
     organization: Mapped["Organization | None"] = relationship("Organization")
-    site: Mapped["Site"] = relationship("Site")
+    site: Mapped["Site | None"] = relationship("Site")
     commands: Mapped[list["Command"]] = relationship("Command", back_populates="agent", cascade="all, delete-orphan")
     queued_commands: Mapped[list["AgentCommand"]] = relationship("AgentCommand", back_populates="agent", cascade="all, delete-orphan")
+    device: Mapped["Device | None"] = relationship("Device", back_populates="agent", uselist=False, cascade="all, delete-orphan", single_parent=True)

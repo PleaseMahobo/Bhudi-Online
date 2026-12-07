@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import uuid
+from datetime import datetime, timezone
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -12,12 +13,16 @@ from app.api.v1.endpoints import remote_access
 from app.core import bootstrap
 from app.core.access_tiers import require_mfa_for_actions
 from app.core.dependencies import get_current_user
+from app.core.jwt import create_access_token
 from app.database.session import get_db
 from app.models.agent import Agent
+from app.models.device import Device
+from app.models.tenant import Tenant
 from app.models.user import User
 
 
 TEST_AGENT_ID = "44444444-4444-4444-8444-44444444444d"
+TEST_AGENT_TOKEN = "remote-input-test-agent-token"
 
 
 def _build_client() -> TestClient:
@@ -27,24 +32,77 @@ def _build_client() -> TestClient:
         connect_args={"check_same_thread": False},
         poolclass=StaticPool,
     )
+    # PostgreSQL server_default=now() is used by several mapped tables.
+    # Register the equivalent SQLite function for this isolated test engine.
+    @event.listens_for(engine, "connect")
+    def _register_sqlite_now(dbapi_connection, _connection_record):
+        dbapi_connection.create_function(
+            "now",
+            0,
+            lambda: datetime.now(timezone.utc).replace(tzinfo=None).isoformat(" "),
+        )
     session_factory = sessionmaker(bind=engine, autoflush=False, autocommit=False, expire_on_commit=False)
     bootstrap.engine = engine
     bootstrap.SessionLocal = session_factory
-    bootstrap._bootstrap_metadata_for_engine().create_all(bind=engine)
+    metadata = bootstrap._bootstrap_metadata_for_engine()
+    copied_agent_device_fks = {
+        fk.target_fullname for fk in metadata.tables["agents"].c.device_id.foreign_keys
+    }
+    assert "devices.id" in copied_agent_device_fks
+    metadata.create_all(bind=engine)
 
     db = session_factory()
+    tenant_id = uuid.uuid4()
+    device_id = uuid.uuid4()
+    db.add(Tenant(id=tenant_id, name="Remote input test tenant"))
+    db.add(
+        Device(
+            id=device_id,
+            tenant_id=tenant_id,
+            hostname="input-agent-01",
+            status="online",
+        )
+    )
     db.add(
         Agent(
             id=uuid.UUID(TEST_AGENT_ID),
+            device_id=device_id,
+            tenant_id=tenant_id,
             hostname="input-agent-01",
             platform="windows",
+            enrollment_token=TEST_AGENT_TOKEN,
             approved=True,
+            trusted=True,
+            registration_state="approved",
             enabled=True,
+            revoked=False,
+            quarantined=False,
+            trust_level="trusted",
             command_timeout=300,
         )
     )
+    test_user = User(
+        id=uuid.uuid4(),
+        email="input@example.com",
+        password_hash="test-password-hash",
+        active=True,
+        mfa_enabled=True,
+        tenant_id=tenant_id,
+    )
+    db.add(test_user)
     db.commit()
     db.close()
+
+    with session_factory() as verify_db:
+        persisted_agent = verify_db.get(Agent, uuid.UUID(TEST_AGENT_ID))
+        assert persisted_agent is not None
+        assert persisted_agent.device_id == device_id
+        assert persisted_agent.enabled is True
+        assert persisted_agent.revoked is False
+        assert persisted_agent.quarantined is False
+        assert persisted_agent.approved is True
+        assert persisted_agent.trusted is True
+        assert persisted_agent.registration_state == "approved"
 
     def override_get_db():
         session = session_factory()
@@ -56,10 +114,11 @@ def _build_client() -> TestClient:
     app = FastAPI()
     app.include_router(remote_access.router)
     app.dependency_overrides[get_db] = override_get_db
-    test_user = User(id=uuid.uuid4(), email="input@example.com", active=True, mfa_enabled=True)
     app.dependency_overrides[get_current_user] = lambda: test_user
     app.dependency_overrides[require_mfa_for_actions] = lambda: test_user
-    return TestClient(app)
+    client = TestClient(app)
+    client.cookies.set("access_token", create_access_token(subject=str(test_user.id)))
+    return client
 
 
 def test_authenticated_input_channel_is_separate_and_timestamped() -> None:
@@ -68,7 +127,7 @@ def test_authenticated_input_channel_is_separate_and_timestamped() -> None:
         "/remote-access/desktop",
         json={"agent_id": TEST_AGENT_ID, "session_mode": "control", "display_protocol": "native"},
     )
-    assert queued.status_code == 201
+    assert queued.status_code == 201, queued.text
     response = queued.json()
     session_id = response["session_id"]
     input_token = response["payload"]["input_token"]
@@ -76,7 +135,10 @@ def test_authenticated_input_channel_is_separate_and_timestamped() -> None:
 
     with client.websocket_connect(f"/remote-access/sessions/{session_id}/dashboard") as dashboard_ws:
         dashboard_ws.receive_json()
-        with client.websocket_connect(f"/remote-access/sessions/{session_id}/agent/{TEST_AGENT_ID}") as agent_ws:
+        with client.websocket_connect(
+            f"/remote-access/sessions/{session_id}/agent/{TEST_AGENT_ID}",
+            headers={"Authorization": f"Bearer {TEST_AGENT_TOKEN}"},
+        ) as agent_ws:
             agent_ws.receive_json()
             dashboard_ws.receive_json()
 
@@ -85,7 +147,8 @@ def test_authenticated_input_channel_is_separate_and_timestamped() -> None:
             ) as input_dashboard_ws:
                 assert input_dashboard_ws.receive_json()["type"] == "input_channel_ready"
                 with client.websocket_connect(
-                    f"/remote-access/sessions/{session_id}/agent/{TEST_AGENT_ID}?channel=input&token={input_token}"
+                    f"/remote-access/sessions/{session_id}/agent/{TEST_AGENT_ID}?channel=input&token={input_token}",
+                    headers={"Authorization": f"Bearer {TEST_AGENT_TOKEN}"},
                 ) as input_agent_ws:
                     assert input_agent_ws.receive_json()["type"] == "input_channel_ready"
 
@@ -136,3 +199,14 @@ def test_input_channel_rejects_invalid_session_credential() -> None:
         f"/remote-access/sessions/{session_id}/dashboard?channel=input&token=not-the-session-token"
     ) as ws:
         assert ws.receive_json()["type"] == "error"
+
+
+
+def test_agent_device_relationship_uses_canonical_device_foreign_key() -> None:
+    device_foreign_keys = {
+        foreign_key.target_fullname
+        for foreign_key in Agent.__table__.c.device_id.foreign_keys
+    }
+    assert "devices.id" in device_foreign_keys
+    assert Device.agent.property.back_populates == "device"
+    assert Agent.device.property.back_populates == "agent"

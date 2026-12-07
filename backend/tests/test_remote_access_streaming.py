@@ -12,12 +12,16 @@ from app.api.v1.endpoints import remote_access
 from app.core import bootstrap
 from app.database.session import get_db
 from app.core.dependencies import get_current_user
+from app.core.jwt import create_access_token
 from app.core.access_tiers import require_mfa_for_actions
 from app.models.user import User
 from app.models.agent import Agent
+from app.models.device import Device
+from app.models.tenant import Tenant
 
 
 TEST_AGENT_ID = "33333333-3333-4333-8333-33333333333c"
+TEST_AGENT_TOKEN = "stream-test-agent-token"
 
 
 def _build_client() -> TestClient:
@@ -33,17 +37,44 @@ def _build_client() -> TestClient:
     bootstrap.SessionLocal = session_factory
     bootstrap._bootstrap_metadata_for_engine().create_all(bind=engine)
 
+    tenant_id = uuid.uuid4()
+    device_id = uuid.uuid4()
+    test_user = User(
+        id=uuid.uuid4(),
+        email="stream-test@example.com",
+        password_hash="test-password-hash",
+        active=True,
+        mfa_enabled=True,
+        tenant_id=tenant_id,
+    )
     session = session_factory()
+    session.add(Tenant(id=tenant_id, name="Remote streaming tenant"))
+    session.add(
+        Device(
+            id=device_id,
+            tenant_id=tenant_id,
+            hostname="stream-agent-01",
+            status="online",
+        )
+    )
     session.add(
         Agent(
             id=uuid.UUID(TEST_AGENT_ID),
+            device_id=device_id,
+            tenant_id=tenant_id,
             hostname="stream-agent-01",
             platform="windows",
+            enrollment_token=TEST_AGENT_TOKEN,
             approved=True,
+            trusted=True,
+            registration_state="approved",
             enabled=True,
+            revoked=False,
+            quarantined=False,
             command_timeout=300,
         )
     )
+    session.add(test_user)
     session.commit()
     session.close()
 
@@ -57,10 +88,11 @@ def _build_client() -> TestClient:
     app = FastAPI()
     app.include_router(remote_access.router)
     app.dependency_overrides[get_db] = override_get_db
-    test_user = User(id=uuid.uuid4(), email="test@example.com", active=True, mfa_enabled=True)
     app.dependency_overrides[get_current_user] = lambda: test_user
     app.dependency_overrides[require_mfa_for_actions] = lambda: test_user
-    return TestClient(app)
+    client = TestClient(app)
+    client.cookies.set("access_token", create_access_token(subject=str(test_user.id)))
+    return client
 
 
 def test_terminal_session_relays_dashboard_input_and_agent_output() -> None:
@@ -81,7 +113,10 @@ def test_terminal_session_relays_dashboard_input_and_agent_output() -> None:
         initial = dashboard_ws.receive_json()
         assert initial["type"] == "session_state"
 
-        with client.websocket_connect(f"/remote-access/sessions/{session_id}/agent/{TEST_AGENT_ID}") as agent_ws:
+        with client.websocket_connect(
+            f"/remote-access/sessions/{session_id}/agent/{TEST_AGENT_ID}",
+            headers={"Authorization": f"Bearer {TEST_AGENT_TOKEN}"},
+        ) as agent_ws:
             attached = agent_ws.receive_json()
             assert attached["type"] == "session_attached"
 
@@ -122,7 +157,10 @@ def test_desktop_session_relays_control_events_and_close() -> None:
 
     with client.websocket_connect(f"/remote-access/sessions/{session_id}/dashboard") as dashboard_ws:
         dashboard_ws.receive_json()
-        with client.websocket_connect(f"/remote-access/sessions/{session_id}/agent/{TEST_AGENT_ID}") as agent_ws:
+        with client.websocket_connect(
+            f"/remote-access/sessions/{session_id}/agent/{TEST_AGENT_ID}",
+            headers={"Authorization": f"Bearer {TEST_AGENT_TOKEN}"},
+        ) as agent_ws:
             agent_ws.receive_json()
             dashboard_ws.receive_json()
 

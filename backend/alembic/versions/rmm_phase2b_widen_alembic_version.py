@@ -1,7 +1,7 @@
 """widen alembic_version.version_num for long revision ids
 
 Revision ID: rmm_phase2b_widen_alembic_version
-Revises: rmm_phase2_merge_devices_into_agents
+Revises: rmm_phase2_merge_devices
 """
 from typing import Sequence, Union
 
@@ -9,7 +9,7 @@ from alembic import op
 import sqlalchemy as sa
 
 revision: str = "rmm_phase2b_widen_alembic_version"
-down_revision: Union[str, Sequence[str], None] = "rmm_phase2_merge_devices_into_agents"
+down_revision: Union[str, Sequence[str], None] = "rmm_phase2_merge_devices"
 branch_labels = None
 depends_on = None
 

@@ -2,19 +2,59 @@ from __future__ import annotations
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+import uuid
 
 from app.api.v1.endpoints import device_management, patch_management
+from app.core import bootstrap
+from app.core.dependencies import current_tenant_user
+from app.database.session import get_db
+from app.models.device import Device
+from app.models.tenant import Tenant
+from app.models.user import User
 
 
-def _build_client() -> TestClient:
+def _build_client():
+    engine = create_engine(
+        "sqlite:///:memory:",
+        future=True,
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    factory = sessionmaker(bind=engine, autoflush=False, autocommit=False, expire_on_commit=False)
+    bootstrap.engine = engine
+    bootstrap.SessionLocal = factory
+    bootstrap._bootstrap_metadata_for_engine().create_all(bind=engine)
+
+    tenant_id = uuid.uuid4()
+    device_id = uuid.uuid4()
+    user = User(id=uuid.uuid4(), email="patch-tenant@example.com", password_hash="test-password-hash", active=True, tenant_id=tenant_id)
+    db = factory()
+    db.add(Tenant(id=tenant_id, name="Patch tenant"))
+    db.add(Device(id=device_id, tenant_id=tenant_id, hostname="patch-target"))
+    db.add(user)
+    db.commit()
+    db.close()
+
+    def override_db():
+        session = factory()
+        try:
+            yield session
+        finally:
+            session.close()
+
     app = FastAPI()
     app.include_router(device_management.router, prefix="/device-management")
     app.include_router(patch_management.router, prefix="/patch-management")
-    return TestClient(app)
+    app.dependency_overrides[get_db] = override_db
+    app.dependency_overrides[current_tenant_user] = lambda: user
+    return TestClient(app), device_id
 
 
 def test_device_enrollment_approval_and_grouping_flow() -> None:
-    client = _build_client()
+    client, _device_id = _build_client()
 
     enroll = client.post(
         "/device-management/enroll",
@@ -73,7 +113,7 @@ def test_device_enrollment_approval_and_grouping_flow() -> None:
 
 
 def test_patch_management_workflow_and_compliance_reporting() -> None:
-    client = _build_client()
+    client, device_id = _build_client()
 
     scan = client.post(
         "/patch-management/scan",
@@ -92,7 +132,7 @@ def test_patch_management_workflow_and_compliance_reporting() -> None:
 
     rollout = client.post(
         "/patch-management/rollouts",
-        json={"name": "Linux Patch Rollout", "ring_id": ring.json()["id"], "device_ids": ["device-1"]},
+        json={"name": "Linux Patch Rollout", "ring_id": ring.json()["id"], "device_ids": [str(device_id)]},
     )
     assert rollout.status_code == 200
     assert rollout.json()["status"] == "planned"
@@ -117,7 +157,7 @@ def test_patch_management_workflow_and_compliance_reporting() -> None:
 
 
 def test_rollout_policy_enforcement_blocks_mismatched_rings() -> None:
-    client = _build_client()
+    client, device_id = _build_client()
 
     policy = client.post(
         "/device-management/policies",
@@ -133,6 +173,6 @@ def test_rollout_policy_enforcement_blocks_mismatched_rings() -> None:
 
     rollout = client.post(
         "/patch-management/rollouts",
-        json={"name": "Blocked Rollout", "ring_id": standard_ring.json()["id"], "device_ids": ["device-2"]},
+        json={"name": "Blocked Rollout", "ring_id": standard_ring.json()["id"], "device_ids": [str(device_id)]},
     )
     assert rollout.status_code == 400
