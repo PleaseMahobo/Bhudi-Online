@@ -1,116 +1,63 @@
-"""phase 2 — merge useful devices fields into agents; drop agents.device_id
+"""preserve the canonical Agent-to-Device control-plane relationship
 
-Revision ID: rmm_phase2_merge_devices_into_agents
+Revision ID: rmm_phase2_merge_devices
 Revises: rmm_phase1_org_site_device_agent
 
-Keeps the devices table (many child FKs still point at it). Agents become
-the sole identity for enrollment/runtime; devices remain a projection.
+Phase 2 retains Device as the managed resource and Agent as its runtime
+identity. This migration deliberately does not copy Device state into Agent
+or drop agents.device_id. It validates and enforces the one-to-one link.
 """
-from typing import Sequence, Union
-
 from alembic import op
 import sqlalchemy as sa
 
-revision: str = "rmm_phase2_merge_devices_into_agents"
-down_revision: Union[str, Sequence[str], None] = "rmm_phase1_org_site_device_agent"
+revision = "rmm_phase2_merge_devices"
+down_revision = "rmm_phase1_org_site_device_agent"
 branch_labels = None
 depends_on = None
 
 
-def _has_column(table: str, column: str) -> bool:
-    bind = op.get_bind()
-    rows = bind.execute(
-        sa.text(
-            "SELECT 1 FROM information_schema.columns "
-            "WHERE table_schema = 'public' AND table_name = :t AND column_name = :c"
-        ),
-        {"t": table, "c": column},
-    ).fetchall()
-    return bool(rows)
-
-
 def upgrade() -> None:
-    if not _has_column("agents", "consecutive_misses"):
-        op.add_column(
-            "agents",
-            sa.Column("consecutive_misses", sa.Integer(), server_default="0", nullable=False),
-        )
-    if not _has_column("agents", "missed_heartbeats"):
-        op.add_column(
-            "agents",
-            sa.Column("missed_heartbeats", sa.Integer(), server_default="0", nullable=False),
+    bind = op.get_bind()
+    inspector = sa.inspect(bind)
+    agent_columns = {column["name"] for column in inspector.get_columns("agents")}
+    if "device_id" not in agent_columns:
+        raise RuntimeError(
+            "Canonical RMM migration requires agents.device_id; refusing to "
+            "collapse Agent identities into Device rows."
         )
 
-    # Merge linked device telemetry into agents where agent side is empty
-    op.execute(
-        """
-        UPDATE agents a
-        SET
-          consecutive_misses = COALESCE(a.consecutive_misses, d.consecutive_misses, 0),
-          missed_heartbeats = COALESCE(a.missed_heartbeats, d.missed_heartbeats, 0),
-          health_score = CASE
-            WHEN a.health_score IS NULL OR a.health_score = 100 THEN COALESCE(d.health_score, a.health_score, 100)
-            ELSE a.health_score
-          END,
-          ip_address = COALESCE(a.ip_address, d.ip_address, d.ip),
-          agent_version = COALESCE(a.agent_version, d.agent_version, d.version),
-          operating_system = COALESCE(a.operating_system, d.os),
-          memory_total_mb = COALESCE(a.memory_total_mb, d.ram),
-          disk_total_gb = COALESCE(a.disk_total_gb, d.disk)
-        FROM devices d
-        WHERE a.device_id = d.id
-        """
+    foreign_keys = inspector.get_foreign_keys("agents")
+    has_device_fk = any(
+        fk.get("constrained_columns") == ["device_id"]
+        and fk.get("referred_table") == "devices"
+        for fk in foreign_keys
     )
-
-    # Ensure every agent still has a matching devices row for legacy child tables
-    op.execute(
-        """
-        INSERT INTO devices (
-          id, tenant_id, hostname, status, agent_version, version,
-          health_score, consecutive_misses, missed_heartbeats,
-          ip_address, ip, last_seen, created_at
-        )
-        SELECT
-          a.id,
-          a.tenant_id,
-          a.hostname,
-          a.status,
-          a.agent_version,
-          a.agent_version,
-          a.health_score,
-          COALESCE(a.consecutive_misses, 0),
-          COALESCE(a.missed_heartbeats, 0),
-          a.ip_address,
-          a.ip_address,
-          a.last_seen,
-          COALESCE(a.registered_at, now())
-        FROM agents a
-        WHERE NOT EXISTS (SELECT 1 FROM devices d WHERE d.id = a.id)
-           AND NOT EXISTS (
-             SELECT 1 FROM devices d2 WHERE a.device_id IS NOT NULL AND d2.id = a.device_id
-           )
-        """
-    )
-
-    # Drop agents → devices link
-    op.execute("ALTER TABLE agents DROP CONSTRAINT IF EXISTS agents_device_id_fkey")
-    op.execute("DROP INDEX IF EXISTS ix_agents_device_id")
-    if _has_column("agents", "device_id"):
-        op.drop_column("agents", "device_id")
-
-
-def downgrade() -> None:
-    if not _has_column("agents", "device_id"):
-        op.add_column(
-            "agents",
-            sa.Column("device_id", sa.Uuid(), nullable=True),
-        )
+    if not has_device_fk:
         op.create_foreign_key(
-            "agents_device_id_fkey",
+            "fk_agents_device_id_devices",
             "agents",
             "devices",
             ["device_id"],
             ["id"],
             ondelete="CASCADE",
         )
-    # Do not drop consecutive_misses / missed_heartbeats on downgrade
+
+    indexes = inspector.get_indexes("agents")
+    has_unique_device_index = any(
+        index.get("unique")
+        and index.get("column_names") == ["device_id"]
+        for index in indexes
+    )
+    if not has_unique_device_index:
+        op.create_index(
+            "ix_agents_device_id",
+            "agents",
+            ["device_id"],
+            unique=True,
+        )
+
+
+def downgrade() -> None:
+    # Keep the canonical identity relationship on downgrade. Dropping it
+    # would orphan runtime Agents from their managed Devices.
+    pass
