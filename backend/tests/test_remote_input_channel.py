@@ -14,6 +14,8 @@ from app.core.access_tiers import require_mfa_for_actions
 from app.core.dependencies import get_current_user
 from app.database.session import get_db
 from app.models.agent import Agent
+from app.models.device import Device
+from app.models.tenant import Tenant
 from app.models.user import User
 
 
@@ -30,15 +32,35 @@ def _build_client() -> TestClient:
     session_factory = sessionmaker(bind=engine, autoflush=False, autocommit=False, expire_on_commit=False)
     bootstrap.engine = engine
     bootstrap.SessionLocal = session_factory
-    bootstrap._bootstrap_metadata_for_engine().create_all(bind=engine)
+    metadata = bootstrap._bootstrap_metadata_for_engine()
+    copied_agent_device_fks = {
+        fk.target_fullname for fk in metadata.tables["agents"].c.device_id.foreign_keys
+    }
+    assert "devices.id" in copied_agent_device_fks
+    metadata.create_all(bind=engine)
 
     db = session_factory()
+    tenant_id = uuid.uuid4()
+    device_id = uuid.uuid4()
+    db.add(Tenant(id=tenant_id, name="Remote input test tenant"))
+    db.add(
+        Device(
+            id=device_id,
+            tenant_id=tenant_id,
+            hostname="input-agent-01",
+            status="online",
+        )
+    )
     db.add(
         Agent(
             id=uuid.UUID(TEST_AGENT_ID),
+            device_id=device_id,
+            tenant_id=tenant_id,
             hostname="input-agent-01",
             platform="windows",
             approved=True,
+            trusted=True,
+            registration_state="approved",
             enabled=True,
             command_timeout=300,
         )
@@ -56,7 +78,13 @@ def _build_client() -> TestClient:
     app = FastAPI()
     app.include_router(remote_access.router)
     app.dependency_overrides[get_db] = override_get_db
-    test_user = User(id=uuid.uuid4(), email="input@example.com", active=True, mfa_enabled=True)
+    test_user = User(
+        id=uuid.uuid4(),
+        email="input@example.com",
+        active=True,
+        mfa_enabled=True,
+        tenant_id=tenant_id,
+    )
     app.dependency_overrides[get_current_user] = lambda: test_user
     app.dependency_overrides[require_mfa_for_actions] = lambda: test_user
     return TestClient(app)
@@ -136,3 +164,14 @@ def test_input_channel_rejects_invalid_session_credential() -> None:
         f"/remote-access/sessions/{session_id}/dashboard?channel=input&token=not-the-session-token"
     ) as ws:
         assert ws.receive_json()["type"] == "error"
+
+
+
+def test_agent_device_relationship_uses_canonical_device_foreign_key() -> None:
+    device_foreign_keys = {
+        foreign_key.target_fullname
+        for foreign_key in Agent.__table__.c.device_id.foreign_keys
+    }
+    assert "devices.id" in device_foreign_keys
+    assert Device.agent.property.back_populates == "device"
+    assert Agent.device.property.back_populates == "agent"
