@@ -1,7 +1,7 @@
 """enforce canonical Device organization/site/tenant hierarchy
 
 Revision ID: rmm_phase2_hierarchy_integrity
-Revises: rmm_phase1_org_site_device_agent
+Revises: rmm_phase2b_widen_alembic_version
 
 This migration reconciles the legacy minimal sites table with the MSP Site
 model, then enforces tenant-consistent composite relationships. Existing rows
@@ -14,7 +14,7 @@ import sqlalchemy as sa
 from sqlalchemy.dialects import postgresql
 
 revision: str = "rmm_phase2_hierarchy_integrity"
-down_revision: Union[str, Sequence[str], None] = "rmm_phase1_org_site_device_agent"
+down_revision: Union[str, Sequence[str], None] = "rmm_phase2b_widen_alembic_version"
 branch_labels = None
 depends_on = None
 
