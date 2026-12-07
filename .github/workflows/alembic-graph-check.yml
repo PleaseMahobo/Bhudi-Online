@@ -109,6 +109,15 @@ jobs:
               missing = {"organization_id", "site_id"} - columns
               assert not missing, f"{table} missing canonical columns: {sorted(missing)}"
 
+          agent_columns = {column["name"] for column in inspector.get_columns("agents")}
+          assert "device_id" in agent_columns, "Agent must retain its canonical Device link"
+          agent_device_fk = any(
+              fk.get("constrained_columns") == ["device_id"]
+              and fk.get("referred_table") == "devices"
+              for fk in inspector.get_foreign_keys("agents")
+          )
+          assert agent_device_fk, "agents.device_id must reference devices.id"
+
           expected_org = "00000000-0000-4000-8000-000000000002"
           device_id = "00000000-0000-4000-8000-000000000003"
           agent_id = "00000000-0000-4000-8000-000000000004"
