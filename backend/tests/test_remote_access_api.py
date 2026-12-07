@@ -15,12 +15,14 @@ from app.core.dependencies import get_current_user
 from app.core.access_tiers import require_mfa_for_actions
 from app.models.user import User
 from app.models.agent import Agent
+from app.models.device import Device
+from app.models.tenant import Tenant
 
 
 TEST_AGENT_ID = "11111111-1111-4111-8111-11111111111a"
 
 
-def _build_client() -> TestClient:
+def _build_client(*, agent_tenant_id: uuid.UUID | None = None):
     engine = create_engine(
         "sqlite:///:memory:",
         future=True,
@@ -33,15 +35,30 @@ def _build_client() -> TestClient:
     bootstrap.SessionLocal = session_factory
     bootstrap._bootstrap_metadata_for_engine().create_all(bind=engine)
 
+    tenant_id = agent_tenant_id or uuid.uuid4()
     agent_id = uuid.UUID(TEST_AGENT_ID)
+    device_id = uuid.uuid4()
 
     session = session_factory()
+    session.add(Tenant(id=tenant_id, name="Test tenant"))
+    session.add(
+        Device(
+            id=device_id,
+            tenant_id=tenant_id,
+            hostname="remote-agent-01",
+            status="online",
+        )
+    )
     session.add(
         Agent(
             id=agent_id,
+            device_id=device_id,
+            tenant_id=tenant_id,
             hostname="remote-agent-01",
             platform="windows",
             approved=True,
+            trusted=True,
+            registration_state="approved",
             enabled=True,
             command_timeout=300,
         )
@@ -59,14 +76,20 @@ def _build_client() -> TestClient:
     app = FastAPI()
     app.include_router(remote_access.router)
     app.dependency_overrides[get_db] = override_get_db
-    test_user = User(id=uuid.uuid4(), email="test@example.com", active=True, mfa_enabled=True)
+    test_user = User(
+        id=uuid.uuid4(),
+        email="test@example.com",
+        active=True,
+        mfa_enabled=True,
+        tenant_id=tenant_id,
+    )
     app.dependency_overrides[get_current_user] = lambda: test_user
     app.dependency_overrides[require_mfa_for_actions] = lambda: test_user
-    return TestClient(app)
+    return TestClient(app), session_factory, test_user
 
 
 def test_remote_access_capabilities_and_desktop_queue() -> None:
-    client = _build_client()
+    client, _, _ = _build_client()
 
     capabilities_response = client.get("/remote-access/capabilities")
     assert capabilities_response.status_code == 200
@@ -100,7 +123,7 @@ def test_remote_access_capabilities_and_desktop_queue() -> None:
 
 
 def test_remote_access_reboot_and_registry_validation() -> None:
-    client = _build_client()
+    client, _, _ = _build_client()
 
     reboot_response = client.post(
         "/remote-access/safe-mode-reboot",
@@ -131,7 +154,7 @@ def test_remote_access_reboot_and_registry_validation() -> None:
 
 
 def test_remote_access_file_browser_upload_requires_content() -> None:
-    client = _build_client()
+    client, _, _ = _build_client()
 
     invalid_upload_response = client.post(
         "/remote-access/file-browser",
@@ -159,3 +182,59 @@ def test_remote_access_file_browser_upload_requires_content() -> None:
     payload = valid_upload_response.json()
     assert payload["command_type"] == "remote.file_browser"
     assert payload["payload"]["operation"] == "upload"
+
+
+def test_remote_access_rejects_agent_owned_by_another_tenant() -> None:
+    client, session_factory, user = _build_client()
+    foreign_tenant_id = uuid.uuid4()
+    foreign_device_id = uuid.uuid4()
+    foreign_agent_id = uuid.uuid4()
+
+    db = session_factory()
+    db.add(Tenant(id=foreign_tenant_id, name="Foreign tenant"))
+    db.add(Device(id=foreign_device_id, tenant_id=foreign_tenant_id, hostname="foreign-pc"))
+    db.add(
+        Agent(
+            id=foreign_agent_id,
+            device_id=foreign_device_id,
+            tenant_id=foreign_tenant_id,
+            hostname="foreign-pc",
+            approved=True,
+            trusted=True,
+            registration_state="approved",
+            enabled=True,
+        )
+    )
+    db.commit()
+    db.close()
+
+    response = client.post(
+        "/remote-access/reboot",
+        json={"agent_id": str(foreign_agent_id), "force": True},
+    )
+    assert response.status_code == 404
+
+
+def test_remote_access_rejects_agent_without_canonical_device() -> None:
+    client, session_factory, user = _build_client()
+    db = session_factory()
+    orphan_agent_id = uuid.uuid4()
+    db.add(
+        Agent(
+            id=orphan_agent_id,
+            tenant_id=user.tenant_id,
+            hostname="orphan-agent",
+            approved=True,
+            trusted=True,
+            registration_state="approved",
+            enabled=True,
+        )
+    )
+    db.commit()
+    db.close()
+
+    response = client.post(
+        "/remote-access/reboot",
+        json={"agent_id": str(orphan_agent_id), "force": True},
+    )
+    assert response.status_code == 404
