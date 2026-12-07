@@ -32,6 +32,7 @@ type enrollReq struct {
 	AgentVersion     string  `json:"agent_version"`
 	Platform         string  `json:"platform"`
 	EnrollmentSecret *string `json:"enrollment_secret,omitempty"`
+	MachineGUID      *string `json:"machine_guid,omitempty"`
 }
 
 type enrollResp struct {
@@ -234,6 +235,10 @@ func enroll(server string) (identity, error) {
 	}
 	if secret != "" {
 		body.EnrollmentSecret = &secret
+	}
+	// Stable machine identity enables same-tenant re-enroll without 409 noise.
+	if guid := strings.TrimSpace(machineGUID()); guid != "" {
+		body.MachineGUID = &guid
 	}
 	var resp enrollResp
 	if err := postJSON(server+"/api/v1/runtime/enroll", body, &resp); err != nil {
