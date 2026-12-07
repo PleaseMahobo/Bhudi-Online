@@ -179,7 +179,10 @@ class DeviceManagementService:
         self.db.refresh(ring)
         return ring
 
-    def create_rollout(self, *, name: str, ring_id: UUID, device_ids: list[str]) -> PatchRollout:
+    def create_rollout(
+        self, *, name: str, ring_id: UUID, device_ids: list[str],
+        authorized_tenant_ids: set[UUID],
+    ) -> PatchRollout:
         ring = self.db.get(PatchRing, ring_id)
         if ring is None:
             raise ValueError("patch_ring_not_found")
@@ -190,46 +193,69 @@ class DeviceManagementService:
             if required_ring and str(ring.tier).lower() != str(required_ring).lower():
                 raise ValueError("policy_ring_mismatch")
 
-        rollout = PatchRollout(name=name, ring_id=ring_id, device_ids=device_ids, status="planned")
+        if not authorized_tenant_ids or not device_ids:
+            raise ValueError("tenant_scope_required")
+        canonical_device_ids: list[str] = []
+        resolved_tenants: set[UUID] = set()
+        for reference in device_ids:
+            try:
+                device_uuid = UUID(str(reference))
+            except (TypeError, ValueError) as exc:
+                raise ValueError("rollouts_require_canonical_device_ids") from exc
+            device = self.db.query(Device).filter(
+                Device.id == device_uuid,
+                Device.tenant_id.in_(authorized_tenant_ids),
+            ).first()
+            if device is None:
+                raise ValueError("device_outside_tenant_scope")
+            canonical_device_ids.append(str(device.id))
+            resolved_tenants.add(device.tenant_id)
+        if len(resolved_tenants) != 1:
+            raise ValueError("rollout_must_target_one_tenant")
+        rollout = PatchRollout(name=name, ring_id=ring_id, device_ids=canonical_device_ids, status="planned")
         self.db.add(rollout)
         self.db.commit()
         self.db.refresh(rollout)
         return rollout
 
-    def _resolve_agent(self, device_ref: str) -> Agent | None:
-        ref = (device_ref or "").strip()
-        if not ref:
-            return None
-
+    def _resolve_agent(self, device_ref: str, tenant_id: UUID) -> Agent | None:
         try:
-            uid = UUID(ref)
-        except ValueError:
-            uid = None
+            device_uuid = UUID(str(device_ref))
+        except (TypeError, ValueError):
+            return None
+        device = self.db.query(Device).filter(
+            Device.id == device_uuid,
+            Device.tenant_id == tenant_id,
+        ).first()
+        if device is None:
+            return None
+        return self.db.query(Agent).filter(
+            Agent.device_id == device.id,
+            Agent.tenant_id == tenant_id,
+        ).first()
 
-        if uid is not None:
-            agent = self.db.get(Agent, uid)
-            if agent is not None:
-                return agent
-            agent = self.db.query(Agent).filter(Agent.agent_uuid == uid).first()
-            if agent is not None:
-                return agent
-            md = self.db.get(ManagedDevice, uid)
-            if md is not None and md.hostname:
-                agent = (
-                    self.db.query(Agent)
-                    .filter(Agent.hostname.ilike(md.hostname))
-                    .order_by(Agent.last_seen.desc())
-                    .first()
-                )
-                if agent is not None:
-                    return agent
-
-        return (
-            self.db.query(Agent)
-            .filter(Agent.hostname.ilike(ref))
-            .order_by(Agent.last_seen.desc())
-            .first()
-        )
+    def _resolve_rollout_devices(
+        self, rollout: PatchRollout, authorized_tenant_ids: set[UUID],
+    ) -> tuple[list[Device], UUID]:
+        if not authorized_tenant_ids or not rollout.device_ids:
+            raise ValueError("rollout_outside_tenant_scope")
+        devices: list[Device] = []
+        for reference in rollout.device_ids:
+            try:
+                device_uuid = UUID(str(reference))
+            except (TypeError, ValueError) as exc:
+                raise ValueError("rollout_contains_noncanonical_device_reference") from exc
+            device = self.db.query(Device).filter(
+                Device.id == device_uuid,
+                Device.tenant_id.in_(authorized_tenant_ids),
+            ).first()
+            if device is None:
+                raise ValueError("rollout_outside_tenant_scope")
+            devices.append(device)
+        tenant_ids = {device.tenant_id for device in devices}
+        if len(tenant_ids) != 1:
+            raise ValueError("rollout_must_target_one_tenant")
+        return devices, next(iter(tenant_ids))
 
     def execute_rollout(
         self,
@@ -238,10 +264,14 @@ class DeviceManagementService:
         action: str = "install",
         payload: dict[str, Any] | None = None,
         requested_by: UUID | None = None,
+        authorized_tenant_ids: set[UUID] | None = None,
     ) -> tuple[PatchRollout | None, dict[str, Any]]:
         rollout = self.db.get(PatchRollout, rollout_id)
         if rollout is None:
             return None, {}
+        rollout_devices, rollout_tenant_id = self._resolve_rollout_devices(
+            rollout, authorized_tenant_ids or set()
+        )
 
         action_norm = (action or "install").strip().lower()
         if action_norm not in {"scan", "install", "scan_and_install"}:
@@ -262,10 +292,11 @@ class DeviceManagementService:
         else:
             command_types = ["patch_install"]
 
-        for device_ref in rollout.device_ids or []:
-            agent = self._resolve_agent(str(device_ref))
+        for device in rollout_devices:
+            device_ref = str(device.id)
+            agent = self._resolve_agent(device_ref, rollout_tenant_id)
             if agent is None:
-                skipped.append({"device_id": str(device_ref), "reason": "agent_not_found"})
+                skipped.append({"device_id": device_ref, "reason": "agent_not_found"})
                 continue
             if not getattr(agent, "enabled", True):
                 skipped.append({"device_id": str(device_ref), "agent_id": str(agent.id), "reason": "agent_disabled"})
@@ -322,10 +353,13 @@ class DeviceManagementService:
         }
         return rollout, summary
 
-    def rollback_rollout(self, rollout_id: UUID) -> PatchRollout | None:
+    def rollback_rollout(
+        self, rollout_id: UUID, *, authorized_tenant_ids: set[UUID],
+    ) -> PatchRollout | None:
         rollout = self.db.get(PatchRollout, rollout_id)
         if rollout is None:
             return None
+        self._resolve_rollout_devices(rollout, authorized_tenant_ids)
         rollout.status = "rolled_back"
         self.db.commit()
         self.db.refresh(rollout)
@@ -359,14 +393,16 @@ class DeviceManagementService:
             "raw": True,
         }
 
-    def _live_agent_patch_compliance(self) -> dict[str, Any]:
+    def _live_agent_patch_compliance(self, authorized_tenant_ids: set[UUID]) -> dict[str, Any]:
         """
         Latest successful patch_scan per agent (from agent_commands).
         Devices with 0 missing updates are compliant.
         """
         scans = (
             self.db.query(AgentCommand)
+            .join(Agent, Agent.id == AgentCommand.agent_id)
             .filter(
+                Agent.tenant_id.in_(authorized_tenant_ids),
                 AgentCommand.command_type.in_(["patch_scan", "PATCH_SCAN"]),
                 AgentCommand.status == CommandStatus.COMPLETED.value,
                 AgentCommand.exit_code == 0,
@@ -434,8 +470,14 @@ class DeviceManagementService:
             "source": "agent_patch_scan",
         }
 
-    def compliance_summary(self) -> dict[str, Any]:
-        rollouts = self.db.query(PatchRollout).all()
+    def compliance_summary(self, authorized_tenant_ids: set[UUID]) -> dict[str, Any]:
+        rollouts = []
+        for candidate in self.db.query(PatchRollout).all():
+            try:
+                self._resolve_rollout_devices(candidate, authorized_tenant_ids)
+            except ValueError:
+                continue
+            rollouts.append(candidate)
         evidence = []
         for rollout in rollouts:
             evidence.append(
@@ -453,7 +495,7 @@ class DeviceManagementService:
                 }
             )
 
-        live = self._live_agent_patch_compliance()
+        live = self._live_agent_patch_compliance(authorized_tenant_ids)
 
         return {
             "summary": {
