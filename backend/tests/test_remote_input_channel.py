@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import uuid
+from datetime import datetime, timezone
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -29,6 +30,15 @@ def _build_client() -> TestClient:
         connect_args={"check_same_thread": False},
         poolclass=StaticPool,
     )
+    # PostgreSQL server_default=now() is used by several mapped tables.
+    # Register the equivalent SQLite function for this isolated test engine.
+    @event.listens_for(engine, "connect")
+    def _register_sqlite_now(dbapi_connection, _connection_record):
+        dbapi_connection.create_function(
+            "now",
+            0,
+            lambda: datetime.now(timezone.utc).replace(tzinfo=None).isoformat(" "),
+        )
     session_factory = sessionmaker(bind=engine, autoflush=False, autocommit=False, expire_on_commit=False)
     bootstrap.engine = engine
     bootstrap.SessionLocal = session_factory
