@@ -68,6 +68,7 @@ def _build_client() -> TestClient:
             tenant_id=tenant_id,
             hostname="input-agent-01",
             platform="windows",
+            enrollment_token=TEST_AGENT_TOKEN,
             approved=True,
             trusted=True,
             registration_state="approved",
@@ -78,6 +79,15 @@ def _build_client() -> TestClient:
             command_timeout=300,
         )
     )
+    test_user = User(
+        id=uuid.uuid4(),
+        email="input@example.com",
+        password_hash="test-password-hash",
+        active=True,
+        mfa_enabled=True,
+        tenant_id=tenant_id,
+    )
+    db.add(test_user)
     db.commit()
     db.close()
 
@@ -102,16 +112,11 @@ def _build_client() -> TestClient:
     app = FastAPI()
     app.include_router(remote_access.router)
     app.dependency_overrides[get_db] = override_get_db
-    test_user = User(
-        id=uuid.uuid4(),
-        email="input@example.com",
-        active=True,
-        mfa_enabled=True,
-        tenant_id=tenant_id,
-    )
     app.dependency_overrides[get_current_user] = lambda: test_user
     app.dependency_overrides[require_mfa_for_actions] = lambda: test_user
-    return TestClient(app)
+    client = TestClient(app)
+    client.cookies.set("access_token", create_access_token(subject=str(test_user.id)))
+    return client
 
 
 def test_authenticated_input_channel_is_separate_and_timestamped() -> None:
@@ -128,7 +133,10 @@ def test_authenticated_input_channel_is_separate_and_timestamped() -> None:
 
     with client.websocket_connect(f"/remote-access/sessions/{session_id}/dashboard") as dashboard_ws:
         dashboard_ws.receive_json()
-        with client.websocket_connect(f"/remote-access/sessions/{session_id}/agent/{TEST_AGENT_ID}") as agent_ws:
+        with client.websocket_connect(
+            f"/remote-access/sessions/{session_id}/agent/{TEST_AGENT_ID}",
+            headers={"Authorization": f"Bearer {TEST_AGENT_TOKEN}"},
+        ) as agent_ws:
             agent_ws.receive_json()
             dashboard_ws.receive_json()
 
@@ -137,7 +145,8 @@ def test_authenticated_input_channel_is_separate_and_timestamped() -> None:
             ) as input_dashboard_ws:
                 assert input_dashboard_ws.receive_json()["type"] == "input_channel_ready"
                 with client.websocket_connect(
-                    f"/remote-access/sessions/{session_id}/agent/{TEST_AGENT_ID}?channel=input&token={input_token}"
+                    f"/remote-access/sessions/{session_id}/agent/{TEST_AGENT_ID}?channel=input&token={input_token}",
+                    headers={"Authorization": f"Bearer {TEST_AGENT_TOKEN}"},
                 ) as input_agent_ws:
                     assert input_agent_ws.receive_json()["type"] == "input_channel_ready"
 
