@@ -44,12 +44,14 @@ jobs:
           python -m pip install -r requirements.txt
       - name: Validate migration graph
         run: |
-          alembic heads
+          heads="$(alembic heads)"
+          printf '%s\n' "$heads"
           alembic branches
           alembic history --verbose
-          count=$(alembic heads | grep -F -c '(head)' || true)
+          count="$(printf '%s\n' "$heads" | grep -F -c '(head)' || true)"
           echo "Alembic head count: $count"
           test "$count" -eq 1
+          printf '%s\n' "$heads" | grep -Fq 'rmm_phase2_hierarchy_integrity'
       - name: Prepare pre-RMM schema baseline in disposable PostgreSQL
         run: |
           python - <<'PY'
@@ -109,6 +111,15 @@ jobs:
               missing = {"organization_id", "site_id"} - columns
               assert not missing, f"{table} missing canonical columns: {sorted(missing)}"
 
+          agent_columns = {column["name"] for column in inspector.get_columns("agents")}
+          assert "device_id" in agent_columns, "Agent must retain its canonical Device link"
+          agent_device_fk = any(
+              fk.get("constrained_columns") == ["device_id"]
+              and fk.get("referred_table") == "devices"
+              for fk in inspector.get_foreign_keys("agents")
+          )
+          assert agent_device_fk, "agents.device_id must reference devices.id"
+
           expected_org = "00000000-0000-4000-8000-000000000002"
           device_id = "00000000-0000-4000-8000-000000000003"
           agent_id = "00000000-0000-4000-8000-000000000004"
@@ -123,7 +134,7 @@ jobs:
               agent_site = connection.execute(
                   text("SELECT site_id FROM agents WHERE id = :id"), {"id": agent_id}
               ).scalar_one()
-          assert revision == "rmm_phase1_org_site_device_agent", revision
+          assert revision == "rmm_phase2_hierarchy_integrity", revision
           assert str(device_org) == expected_org, device_org
           assert str(agent_org) == expected_org, agent_org
           assert agent_site is None, agent_site
