@@ -58,14 +58,8 @@ from app.core.security import hash_password
 def _bootstrap_metadata_for_engine() -> MetaData:
     if engine.dialect.name == "sqlite":
         metadata = MetaData()
-        for model in [
-            # Register hierarchy parents before dependent tables. Otherwise
-            # to_metadata() can create incomplete FK placeholder tables.
+        selected_models = [
             Tenant,
-            Organization,
-            Site,
-            Device,
-            Agent,
             User,
             Role,
             Permission,
@@ -87,6 +81,8 @@ def _bootstrap_metadata_for_engine() -> MetaData:
             AlertRule,
             MonitoringCheck,
             MonitoringAlert,
+            Device,
+            Agent,
             AgentCommand,
             Incident,
             Action,
@@ -106,14 +102,29 @@ def _bootstrap_metadata_for_engine() -> MetaData:
             Asset,
             Contract,
             Vendor,
+            Organization,
+            Site,
             Technician,
             BillingPlan,
             TenantSubscription,
-        ]:
-            model.__table__.to_metadata(metadata)
+        ]
+        selected_table_keys = {model.__table__.key for model in selected_models}
+
+        # Copy in FK dependency order, not Python import/list order. A table
+        # copied before its referenced table can create an incomplete
+        # placeholder in the target MetaData; later to_metadata() calls do
+        # not replace that placeholder with the complete mapped table.
+        for table in Base.metadata.sorted_tables:
+            if table.key in selected_table_keys:
+                table.to_metadata(metadata)
+
+        missing_tables = selected_table_keys - set(metadata.tables)
+        if missing_tables:
+            raise RuntimeError(
+                f"SQLite bootstrap metadata is missing tables: {sorted(missing_tables)}"
+            )
         return metadata
     return Base.metadata
-
 
 def ensure_alert_engine_schema() -> list[str]:
     applied: list[str] = []
