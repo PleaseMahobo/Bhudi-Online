@@ -159,3 +159,14 @@ def test_input_channel_rejects_invalid_session_credential() -> None:
         f"/remote-access/sessions/{session_id}/dashboard?channel=input&token=not-the-session-token"
     ) as ws:
         assert ws.receive_json()["type"] == "error"
+
+
+
+def test_agent_device_relationship_uses_canonical_device_foreign_key() -> None:
+    device_foreign_keys = {
+        foreign_key.target_fullname
+        for foreign_key in Agent.__table__.c.device_id.foreign_keys
+    }
+    assert "devices.id" in device_foreign_keys
+    assert Device.agent.property.back_populates == "device"
+    assert Agent.device.property.back_populates == "agent"
