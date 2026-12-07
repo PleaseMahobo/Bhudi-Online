@@ -30,7 +30,7 @@ def _build_client():
 
     tenant_id = uuid.uuid4()
     device_id = uuid.uuid4()
-    user = User(id=uuid.uuid4(), email="patch-tenant@example.com", active=True, tenant_id=tenant_id)
+    user = User(id=uuid.uuid4(), email="patch-tenant@example.com", password_hash="test-password-hash", active=True, tenant_id=tenant_id)
     db = factory()
     db.add(Tenant(id=tenant_id, name="Patch tenant"))
     db.add(Device(id=device_id, tenant_id=tenant_id, hostname="patch-target"))
