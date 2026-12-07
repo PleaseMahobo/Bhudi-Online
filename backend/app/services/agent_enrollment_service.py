@@ -94,7 +94,9 @@ class AgentEnrollmentService:
             existing = self.db.scalar(
                 select(Agent).where(Agent.machine_guid == normalized_guid)
             )
-            if existing is not None and existing.tenant_id != tenant.id:
+            # Cross-tenant claim is forbidden. Same-tenant re-enroll is allowed and
+            # refreshes identity / hierarchy fields so the portal can see the device.
+            if existing is not None and existing.tenant_id is not None and existing.tenant_id != tenant.id:
                 raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Machine is already enrolled")
 
         now = datetime.now(timezone.utc)
@@ -108,6 +110,7 @@ class AgentEnrollmentService:
         if existing is None:
             existing = Agent(
                 id=uuid.uuid4(),
+                agent_uuid=uuid.uuid4(),
                 hostname=hostname,
                 agent_version=agent_version,
                 platform=platform,
@@ -138,10 +141,14 @@ class AgentEnrollmentService:
             existing.revoked = False
             existing.enrollment_token = agent_token
             existing.tenant_id = tenant.id
+            existing.registration_state = "approved"
+            existing.approved = True
+            if getattr(existing, "agent_uuid", None) is None:
+                existing.agent_uuid = uuid.uuid4()
             if organization is not None:
                 existing.organization_id = organization.id
-            if existing.site_id is None:
-                existing.site_id = site.id
+            # Always re-bind to a site under the claiming tenant
+            existing.site_id = site.id
 
         # Keep a devices projection row (same id as agent) for legacy child FKs
         device = self.db.get(Device, existing.id)
@@ -168,6 +175,9 @@ class AgentEnrollmentService:
             device.agent_version = agent_version
             device.version = agent_version
             device.last_seen = now
+
+        # Bidirectional link for portal joins
+        existing.device_id = device.id
 
         EntitlementService(self.db).assign_supportable_on_enroll(tenant.id, existing)
 

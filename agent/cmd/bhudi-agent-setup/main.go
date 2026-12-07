@@ -112,20 +112,24 @@ func runInstallWorker() {
 	identityBackup := identity + ".setup-backup"
 	enrollEnv := append(os.Environ(), "BHUDI_ENROLLMENT_TOKEN="+boot.EnrollmentToken)
 
-	if !hasValidIdentity(identity) {
+	// Tenant enrollment token is authoritative. Always enroll (or re-enroll) so a
+	// legacy identity is migrated into the tenant represented by this installer
+	// instead of silently reusing an unbound or foreign identity.
+	hadIdentity := hasValidIdentity(identity)
+	if hadIdentity {
+		fmt.Println("[2/4] Existing agent identity found; migrating to tenant enrollment credential...")
+		logInstaller("[2/4] Migrating existing identity at %s against %s", identity, server)
+	} else {
 		fmt.Println("[2/4] Enrolling endpoint before installing Windows service...")
 		logInstaller("[2/4] Enrolling endpoint against %s", server)
-		out, err := runAgentCmd(agentPath, []string{"enroll", "-server", server}, enrollEnv)
-		logInstaller("enroll output:\n%s", out)
-		if err != nil {
-			fail("agent enrollment failed: " + err.Error() + "\n" + tailLines(out, 15))
-		}
-		if !hasValidIdentity(identity) {
-			fail("agent enrollment completed without creating agent_identity.json")
-		}
-	} else {
-		fmt.Println("[2/4] Existing agent identity found; reusing this device identity...")
-		logInstaller("[2/4] Reusing existing identity at %s", identity)
+	}
+	out, err := runAgentCmd(agentPath, []string{"enroll", "-server", server}, enrollEnv)
+	logInstaller("enroll output:\n%s", out)
+	if err != nil {
+		fail("agent enrollment failed: " + err.Error() + "\n" + tailLines(out, 15))
+	}
+	if !hasValidIdentity(identity) {
+		fail("agent enrollment completed without creating agent_identity.json")
 	}
 
 	// Preserve identity across service start (older agents could wipe it on 401).
@@ -136,7 +140,7 @@ func runInstallWorker() {
 
 	fmt.Println("[3/4] Installing Windows service and starting agent...")
 	logInstaller("[3/4] Installing Windows service")
-	out, err := runAgentCmd(agentPath, []string{"install", "-server", server}, enrollEnv)
+	out, err = runAgentCmd(agentPath, []string{"install", "-server", server}, enrollEnv)
 	logInstaller("install output:\n%s", out)
 	if err != nil {
 		detail := tailLines(out, 20)
