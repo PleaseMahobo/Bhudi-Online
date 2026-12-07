@@ -106,7 +106,7 @@ def test_authenticated_input_channel_is_separate_and_timestamped() -> None:
         "/remote-access/desktop",
         json={"agent_id": TEST_AGENT_ID, "session_mode": "control", "display_protocol": "native"},
     )
-    assert queued.status_code == 201
+    assert queued.status_code == 201, queued.text
     response = queued.json()
     session_id = response["session_id"]
     input_token = response["payload"]["input_token"]
