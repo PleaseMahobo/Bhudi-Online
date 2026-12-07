@@ -59,7 +59,13 @@ def _bootstrap_metadata_for_engine() -> MetaData:
     if engine.dialect.name == "sqlite":
         metadata = MetaData()
         for model in [
+            # Register hierarchy parents before dependent tables. Otherwise
+            # to_metadata() can create incomplete FK placeholder tables.
             Tenant,
+            Organization,
+            Site,
+            Device,
+            Agent,
             User,
             Role,
             Permission,
@@ -81,8 +87,6 @@ def _bootstrap_metadata_for_engine() -> MetaData:
             AlertRule,
             MonitoringCheck,
             MonitoringAlert,
-            Device,
-            Agent,
             AgentCommand,
             Incident,
             Action,
@@ -102,8 +106,6 @@ def _bootstrap_metadata_for_engine() -> MetaData:
             Asset,
             Contract,
             Vendor,
-            Organization,
-            Site,
             Technician,
             BillingPlan,
             TenantSubscription,
