@@ -13,6 +13,7 @@ from app.api.v1.endpoints import remote_access
 from app.core import bootstrap
 from app.core.access_tiers import require_mfa_for_actions
 from app.core.dependencies import get_current_user
+from app.core.jwt import create_access_token
 from app.database.session import get_db
 from app.models.agent import Agent
 from app.models.device import Device
@@ -21,6 +22,7 @@ from app.models.user import User
 
 
 TEST_AGENT_ID = "44444444-4444-4444-8444-44444444444d"
+TEST_AGENT_TOKEN = "remote-input-test-agent-token"
 
 
 def _build_client() -> TestClient:
