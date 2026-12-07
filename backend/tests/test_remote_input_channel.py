@@ -72,11 +72,25 @@ def _build_client() -> TestClient:
             trusted=True,
             registration_state="approved",
             enabled=True,
+            revoked=False,
+            quarantined=False,
+            trust_level="trusted",
             command_timeout=300,
         )
     )
     db.commit()
     db.close()
+
+    with session_factory() as verify_db:
+        persisted_agent = verify_db.get(Agent, uuid.UUID(TEST_AGENT_ID))
+        assert persisted_agent is not None
+        assert persisted_agent.device_id == device_id
+        assert persisted_agent.enabled is True
+        assert persisted_agent.revoked is False
+        assert persisted_agent.quarantined is False
+        assert persisted_agent.approved is True
+        assert persisted_agent.trusted is True
+        assert persisted_agent.registration_state == "approved"
 
     def override_get_db():
         session = session_factory()
