@@ -1,9 +1,7 @@
-"""phase 1 — Tenant → Site → Agent hierarchy (aligned to production)
+"""phase 1 — canonical RMM organization/site/device/agent hierarchy
 
 Revision ID: rmm_phase1_org_site_device_agent
 Revises: m7n8o9p0q1r2
-
-Idempotent: safe if already applied via Supabase phase1_hierarchy_foundation.
 """
 from typing import Sequence, Union
 
@@ -17,146 +15,108 @@ branch_labels = None
 depends_on = None
 
 
-def _has_column(table: str, column: str) -> bool:
-    bind = op.get_bind()
-    rows = bind.execute(
-        sa.text(
-            "SELECT 1 FROM information_schema.columns "
-            "WHERE table_schema = 'public' AND table_name = :t AND column_name = :c"
-        ),
-        {"t": table, "c": column},
-    ).fetchall()
-    return bool(rows)
-
-
-def _has_constraint(name: str) -> bool:
-    bind = op.get_bind()
-    rows = bind.execute(
-        sa.text("SELECT 1 FROM pg_constraint WHERE conname = :n"),
-        {"n": name},
-    ).fetchall()
-    return bool(rows)
-
-
 def upgrade() -> None:
-    # 1) Ensure every tenant has an organization (sites.organization_id is NOT NULL)
-    op.execute(
-        """
-        INSERT INTO organizations (
-          id, tenant_id, name, slug, org_type, status, created_at, updated_at
-        )
-        SELECT
-          gen_random_uuid(),
-          t.id,
-          t.name,
-          't-' || replace(t.id::text, '-', ''),
-          'client',
-          'active',
-          now(),
-          now()
-        FROM tenants t
-        WHERE NOT EXISTS (
-          SELECT 1 FROM organizations o WHERE o.tenant_id = t.id
-        )
-        """
+    # Device is the canonical RMM resource under an MSP organization/site.
+    op.add_column(
+        "devices",
+        sa.Column(
+            "organization_id",
+            postgresql.UUID(as_uuid=True),
+            nullable=True,
+        ),
+    )
+    op.add_column(
+        "devices",
+        sa.Column(
+            "site_id",
+            postgresql.UUID(as_uuid=True),
+            nullable=True,
+        ),
+    )
+    op.create_index(
+        "ix_devices_organization_id",
+        "devices",
+        ["organization_id"],
+    )
+    op.create_index("ix_devices_site_id", "devices", ["site_id"])
+    op.create_foreign_key(
+        "fk_devices_organization_id_organizations",
+        "devices",
+        "organizations",
+        ["organization_id"],
+        ["id"],
+        ondelete="SET NULL",
+    )
+    op.create_foreign_key(
+        "fk_devices_site_id_sites",
+        "devices",
+        "sites",
+        ["site_id"],
+        ["id"],
+        ondelete="SET NULL",
     )
 
-    # 2) Default Site per tenant missing sites
-    op.execute(
-        """
-        INSERT INTO sites (
-          id, tenant_id, organization_id, name, enabled, created_at, updated_at
-        )
-        SELECT
-          gen_random_uuid(),
-          t.id,
-          o.id,
-          'Default Site',
-          true,
-          now(),
-          now()
-        FROM tenants t
-        JOIN organizations o ON o.tenant_id = t.id
-        WHERE NOT EXISTS (
-          SELECT 1 FROM sites s WHERE s.tenant_id = t.id
-        )
-        """
+    # Agent is the runtime identity/capability attached to exactly one Device.
+    op.add_column(
+        "agents",
+        sa.Column(
+            "organization_id",
+            postgresql.UUID(as_uuid=True),
+            nullable=True,
+        ),
+    )
+    op.add_column(
+        "agents",
+        sa.Column(
+            "site_id",
+            postgresql.UUID(as_uuid=True),
+            nullable=True,
+        ),
+    )
+    op.create_index(
+        "ix_agents_organization_id",
+        "agents",
+        ["organization_id"],
+    )
+    op.create_index("ix_agents_site_id", "agents", ["site_id"])
+    op.create_foreign_key(
+        "fk_agents_organization_id_organizations",
+        "agents",
+        "organizations",
+        ["organization_id"],
+        ["id"],
+        ondelete="SET NULL",
+    )
+    op.create_foreign_key(
+        "fk_agents_site_id_sites",
+        "agents",
+        "sites",
+        ["site_id"],
+        ["id"],
+        ondelete="SET NULL",
     )
 
-    # 3) agents.site_id
-    if not _has_column("agents", "site_id"):
-        op.add_column(
-            "agents",
-            sa.Column("site_id", postgresql.UUID(as_uuid=True), nullable=True),
-        )
-
+    # Preserve existing tenant-scoped data by deriving the organization from
+    # the tenant's 1:1 organization record, then inheriting site from device.
+    op.execute(
+        """
+        UPDATE devices d
+        SET organization_id = o.id
+        FROM organizations o
+        WHERE d.organization_id IS NULL
+          AND d.tenant_id = o.tenant_id
+        """
+    )
     op.execute(
         """
         UPDATE agents a
-        SET site_id = sub.site_id
-        FROM (
-          SELECT DISTINCT ON (s.tenant_id)
-            s.tenant_id,
-            s.id AS site_id
-          FROM sites s
-          ORDER BY s.tenant_id,
-                   CASE WHEN s.name = 'Default Site' THEN 1 ELSE 0 END,
-                   s.created_at
-        ) sub
-        WHERE a.tenant_id = sub.tenant_id
-          AND a.site_id IS NULL
+        SET organization_id = d.organization_id,
+            site_id = d.site_id
+        FROM devices d
+        WHERE a.device_id = d.id
+          AND (a.organization_id IS NULL OR a.site_id IS NULL)
         """
     )
-
-    op.execute(
-        """
-        DO $$
-        BEGIN
-          IF EXISTS (SELECT 1 FROM agents WHERE site_id IS NULL) THEN
-            RAISE EXCEPTION 'agents.site_id backfill incomplete';
-          END IF;
-        END $$;
-        """
-    )
-
-    op.execute("ALTER TABLE agents ALTER COLUMN site_id SET NOT NULL")
-
-    if not _has_constraint("agents_site_id_fkey"):
-        op.create_foreign_key(
-            "agents_site_id_fkey",
-            "agents",
-            "sites",
-            ["site_id"],
-            ["id"],
-            ondelete="RESTRICT",
-        )
-
-    op.execute("CREATE INDEX IF NOT EXISTS ix_agents_site_id ON agents (site_id)")
-
-    if not _has_constraint("uq_sites_tenant_name"):
-        op.create_unique_constraint(
-            "uq_sites_tenant_name",
-            "sites",
-            ["tenant_id", "name"],
-        )
-
-    # Optional organization_id on agents (model expects it; nullable)
-    if not _has_column("agents", "organization_id"):
-        op.add_column(
-            "agents",
-            sa.Column("organization_id", postgresql.UUID(as_uuid=True), nullable=True),
-        )
-        op.execute("CREATE INDEX IF NOT EXISTS ix_agents_organization_id ON agents (organization_id)")
-        if not _has_constraint("fk_agents_organization_id_organizations"):
-            op.create_foreign_key(
-                "fk_agents_organization_id_organizations",
-                "agents",
-                "organizations",
-                ["organization_id"],
-                ["id"],
-                ondelete="SET NULL",
-            )
-
     op.execute(
         """
         UPDATE agents a
@@ -169,10 +129,32 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    # Non-destructive soft downgrade only for organization_id; site_id stays
-    # required in production hierarchy.
-    if _has_constraint("fk_agents_organization_id_organizations"):
-        op.drop_constraint("fk_agents_organization_id_organizations", "agents", type_="foreignkey")
-    op.execute("DROP INDEX IF EXISTS ix_agents_organization_id")
-    if _has_column("agents", "organization_id"):
-        op.drop_column("agents", "organization_id")
+    op.drop_constraint(
+        "fk_agents_site_id_sites",
+        "agents",
+        type_="foreignkey",
+    )
+    op.drop_constraint(
+        "fk_agents_organization_id_organizations",
+        "agents",
+        type_="foreignkey",
+    )
+    op.drop_index("ix_agents_site_id", table_name="agents")
+    op.drop_index("ix_agents_organization_id", table_name="agents")
+    op.drop_column("agents", "site_id")
+    op.drop_column("agents", "organization_id")
+
+    op.drop_constraint(
+        "fk_devices_site_id_sites",
+        "devices",
+        type_="foreignkey",
+    )
+    op.drop_constraint(
+        "fk_devices_organization_id_organizations",
+        "devices",
+        type_="foreignkey",
+    )
+    op.drop_index("ix_devices_site_id", table_name="devices")
+    op.drop_index("ix_devices_organization_id", table_name="devices")
+    op.drop_column("devices", "site_id")
+    op.drop_column("devices", "organization_id")
