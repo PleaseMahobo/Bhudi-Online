@@ -32,7 +32,12 @@ def _build_client() -> TestClient:
     session_factory = sessionmaker(bind=engine, autoflush=False, autocommit=False, expire_on_commit=False)
     bootstrap.engine = engine
     bootstrap.SessionLocal = session_factory
-    bootstrap._bootstrap_metadata_for_engine().create_all(bind=engine)
+    metadata = bootstrap._bootstrap_metadata_for_engine()
+    copied_agent_device_fks = {
+        fk.target_fullname for fk in metadata.tables["agents"].c.device_id.foreign_keys
+    }
+    assert "devices.id" in copied_agent_device_fks
+    metadata.create_all(bind=engine)
 
     db = session_factory()
     tenant_id = uuid.uuid4()
