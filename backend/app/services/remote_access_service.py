@@ -119,10 +119,11 @@ class RemoteAccessService:
         command_id: uuid.UUID | None = None,
     ) -> RemoteSessionState:
         self.authorize_agent(agent_id)
+        session_metadata = {**(metadata or {}), "owner_user_id": str(self.user.id)}
         return remote_session_manager.create_session(
             agent_id=agent_id,
             session_type=session_type,
-            metadata=metadata,
+            metadata=session_metadata,
             session_id=session_id,
             command_id=command_id,
         )
