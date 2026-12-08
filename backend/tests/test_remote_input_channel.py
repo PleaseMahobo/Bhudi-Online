@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -199,10 +200,15 @@ def test_input_channel_rejects_invalid_session_credential() -> None:
     )
     session_id = queued.json()["session_id"]
 
-    with client.websocket_connect(
-        f"/remote-access/sessions/{session_id}/dashboard?channel=input&token=not-the-session-token"
-    ) as ws:
-        assert ws.receive_json()["type"] == "error"
+    # Invalid scoped credentials are rejected during the WebSocket handshake.
+    # TestClient surfaces that as WebSocketDisconnect while entering the context.
+    try:
+        with client.websocket_connect(
+            f"/remote-access/sessions/{session_id}/dashboard?channel=input&token=not-the-session-token"
+        ):
+            raise AssertionError("invalid input token unexpectedly opened a WebSocket")
+    except WebSocketDisconnect as exc:
+        assert exc.code == 4401
 
 
 
