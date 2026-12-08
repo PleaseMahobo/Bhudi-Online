@@ -131,8 +131,12 @@ def test_authenticated_input_channel_is_separate_and_timestamped() -> None:
     assert queued.status_code == 201, queued.text
     response = queued.json()
     session_id = response["session_id"]
-    input_token = response["payload"]["input_token"]
-    assert input_token
+    assert "input_token" not in response["payload"]
+    dashboard_token = response["dashboard_token"]
+    assert dashboard_token
+    session_state = remote_access.remote_session_manager.get_session(session_id)
+    assert session_state is not None
+    input_token = session_state.input_token
 
     with client.websocket_connect(f"/remote-access/sessions/{session_id}/dashboard") as dashboard_ws:
         dashboard_ws.receive_json()
@@ -149,11 +153,11 @@ def test_authenticated_input_channel_is_separate_and_timestamped() -> None:
             client.cookies.delete("access_token")
             # Dashboard/video socket also uses the scoped session capability.
             with client.websocket_connect(
-                f"/remote-access/sessions/{session_id}/dashboard?channel=dashboard&token={input_token}"
+                f"/remote-access/sessions/{session_id}/dashboard?channel=dashboard&token={dashboard_token}"
             ) as scoped_dashboard_ws:
                 assert scoped_dashboard_ws.receive_json()["type"] == "session_state"
             with client.websocket_connect(
-                f"/remote-access/sessions/{session_id}/dashboard?channel=input&token={input_token}"
+                f"/remote-access/sessions/{session_id}/dashboard?channel=input&token={dashboard_token}"
             ) as input_dashboard_ws:
                 assert input_dashboard_ws.receive_json()["type"] == "input_channel_ready"
                 with client.websocket_connect(
