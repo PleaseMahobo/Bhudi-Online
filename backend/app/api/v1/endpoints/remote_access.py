@@ -33,6 +33,7 @@ class RemoteAccessQueuedResponse(BaseModel):
     timeout_seconds: int
     requires_reboot: bool
     payload: dict[str, Any]
+    dashboard_token: str | None = None
     session_id: str | None = None
     session_status: str | None = None
     stream_path: str | None = None
@@ -183,12 +184,21 @@ def _session_response(session: Any) -> RemoteSessionResponse:
 
 
 def _queued_response(command: Any, operation: str, service: RemoteAccessService | None = None) -> RemoteAccessQueuedResponse:
-    payload = command.payload if isinstance(command.payload, dict) else {}
+    payload = dict(command.payload) if isinstance(command.payload, dict) else {}
+    # Agent runtime credentials must never be returned to browser/API consumers.
+    payload.pop("input_token", None)
     session_id = payload.get("session_id") if isinstance(payload, dict) else None
     session_status = None
+    dashboard_token = None
     if session_id and service is not None:
         session = service.get_session(session_id)
         session_status = session.status if session is not None else None
+        if (
+            session is not None
+            and str(session.metadata.get("owner_user_id")) == str(service.user.id)
+            and session.status != "closed"
+        ):
+            dashboard_token = session.dashboard_token
     return RemoteAccessQueuedResponse(
         command_id=command.id,
         agent_id=command.agent_id,
@@ -199,6 +209,7 @@ def _queued_response(command: Any, operation: str, service: RemoteAccessService 
         timeout_seconds=command.timeout_seconds,
         requires_reboot=command.requires_reboot,
         payload=payload,
+        dashboard_token=dashboard_token,
         session_id=session_id,
         session_status=session_status,
         stream_path=f"/api/v1/remote-access/sessions/{session_id}/dashboard" if session_id else None,
@@ -476,7 +487,7 @@ async def dashboard_session_stream(
     if channel in {"dashboard", "input"}:
         state = remote_session_manager.get_session(session_id)
         session_token = websocket.query_params.get("token")
-        if state is None or not state.valid_input_token(session_token):
+        if state is None or state.status == "closed" or not state.valid_dashboard_token(session_token):
             await websocket.close(code=4401)
             return
         session = await remote_session_manager.connect_dashboard(session_id, websocket)
