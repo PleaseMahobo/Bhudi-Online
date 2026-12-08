@@ -101,16 +101,16 @@ export default function RemoteAccessConsole() {
       const data = await res.json().catch(() => ({}));
       if (!res.ok) { const detail = data.detail; const msg = (typeof detail === 'object' && detail?.message) || (typeof detail === 'string' && detail) || res.statusText || 'Failed to start'; if (res.status === 403 && (detail?.code === 'mfa_setup_required' || String(msg).toLowerCase().includes('mfa'))) throw new Error('Enable MFA at /mfa/setup before remote access.'); throw new Error(String(msg)); }
       const sid = data.session_id as string; if (!sid) throw new Error('No session_id returned'); setSessionId(sid); setStatus('Connecting…');
-      const inputToken = mode === 'desktop' ? data?.payload?.input_token as string | undefined : undefined;
+      const inputToken = mode === 'desktop' ? data?.dashboard_token as string | undefined : undefined;
       if (mode === 'desktop' && !inputToken) throw new Error('Remote session did not return an authenticated session credential.');
       const streamUrl = mode === 'desktop'
         ? `${wsBase()}/api/v1/remote-access/sessions/${sid}/dashboard?channel=dashboard&token=${encodeURIComponent(inputToken!)}`
         : `${wsBase()}/api/v1/remote-access/sessions/${sid}/dashboard`;
       const ws = new WebSocket(streamUrl); wsRef.current = ws;
-      ws.onopen = () => setStatus(mode === 'desktop' ? 'Video connected — waiting for agent' : 'Connected — waiting for agent'); ws.onerror = () => setError(`WebSocket error — check NEXT_PUBLIC_API_URL and agent online (stream: ${streamUrl})`); ws.onclose = () => { if (wsRef.current === ws) setStatus('Disconnected'); };
+      ws.onopen = () => setStatus(mode === 'desktop' ? 'Video connected — waiting for agent' : 'Connected — waiting for agent'); ws.onerror = () => setError("Remote desktop stream failed to connect. Check the agent connection and session authorization."); ws.onclose = () => { if (wsRef.current === ws) setStatus('Disconnected'); };
       ws.onmessage = (ev) => { try { const msg = JSON.parse(String(ev.data)); const type = msg.type as string; if (type === 'desktop_ready') { setStatus('Desktop ready'); if (Array.isArray(msg.monitors)) setMonitors(msg.monitors); } else if (type === 'frame' || type === 'desktop_frame') { const b64 = msg.data || msg.frame || msg.image; if (typeof b64 === 'string') drawFrame(b64, msg.width, msg.height, msg.input_event_id, typeof msg.seq === 'number' ? msg.seq : undefined); } else if (type === 'terminal_output' || type === 'stdout') { const chunk = String(msg.data || msg.output || msg.text || ''); if (chunk) setTermLog((prev) => (prev + chunk).slice(-20000)); } else if (type === 'error') setError(String(msg.message || msg.error || 'Remote session error')); else if (type === 'status') setStatus(String(msg.message || msg.status || 'Active')); } catch {} };
       if (mode === 'desktop') {
-        const inputUrl = `${wsBase()}/api/v1/remote-access/sessions/${sid}/dashboard?channel=input&token=${encodeURIComponent(inputToken)}`;
+        const inputUrl = `${wsBase()}/api/v1/remote-access/sessions/${sid}/dashboard?channel=input&token=${encodeURIComponent(inputToken!)}`;
         const inputWs = new WebSocket(inputUrl); inputWsRef.current = inputWs;
         inputWs.onopen = () => setStatus('Control connected — waiting for agent');
         inputWs.onerror = () => setError('Remote control input channel failed to authenticate.');
