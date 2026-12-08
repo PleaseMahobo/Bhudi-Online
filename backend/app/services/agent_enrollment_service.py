@@ -140,6 +140,14 @@ class AgentEnrollmentService:
             device.version = agent_version
             device.last_seen = now
 
+        # Preserve a previously assigned site when the linked Device has no site yet.
+        # Enrollment must not erase an Agent's existing site assignment; copy it to
+        # the Device so the canonical Organization -> Site -> Device -> Agent chain
+        # remains consistent. If neither record has a site, NULL is valid until
+        # an operator assigns one.
+        if device.site_id is None and existing.site_id is not None:
+            device.site_id = existing.site_id
+
         existing.device_id = device.id
         existing.site_id = device.site_id
 
