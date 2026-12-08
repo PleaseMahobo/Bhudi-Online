@@ -187,12 +187,53 @@ func (c *client) ready() {
 }
 
 func (c *client) open(hash string) {
+	// The session capability is intentionally never written to diagnostics.
 	target := c.baseURL + "/?session=" + url.QueryEscape(c.session) + hash
-	if runtime.GOOS == "windows" {
-		_ = exec.Command("rundll32", "url.dll,FileProtocolHandler", target).Start()
-	} else {
-		_ = exec.Command("xdg-open", target).Start()
+	if err := launchBrowser(target); err != nil {
+		writeSupportLog("browser launch failed: " + err.Error())
+		systray.SetTooltip("Bhudi Support — could not open browser; see support-client.log")
+		return
 	}
+	systray.SetTooltip("Bhudi Support — opening support page")
+}
+
+func launchBrowser(target string) error {
+	if runtime.GOOS == "windows" {
+		// Explorer is the standard Windows shell URL handler. Keep rundll32 as
+		// a fallback for managed desktops where Explorer URL activation is blocked.
+		if err := exec.Command("explorer.exe", target).Start(); err == nil {
+			return nil
+		} else if fallbackErr := exec.Command("rundll32.exe", "url.dll,FileProtocolHandler", target).Start(); fallbackErr == nil {
+			return nil
+		} else {
+			return fmt.Errorf("explorer.exe: %v; rundll32.exe: %w", err, fallbackErr)
+		}
+	}
+	if runtime.GOOS == "darwin" {
+		return exec.Command("open", target).Start()
+	}
+	return exec.Command("xdg-open", target).Start()
+}
+
+func writeSupportLog(message string) {
+	dir := filepath.Join(os.Getenv("LOCALAPPDATA"), "Bhudi", "Support")
+	if os.Getenv("LOCALAPPDATA") == "" {
+		if home, err := os.UserHomeDir(); err == nil {
+			dir = filepath.Join(home, ".bhudi", "support")
+		} else {
+			return
+		}
+	}
+	if os.MkdirAll(dir, 0700) != nil {
+		return
+	}
+	path := filepath.Join(dir, "support-client.log")
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	_, _ = fmt.Fprintf(f, "%s %s\\n", time.Now().Format(time.RFC3339), message)
 }
 
 func (c *client) probeLoop() {
