@@ -472,10 +472,11 @@ async def dashboard_session_stream(
     # Browser WebSockets to the API origin may not carry the portal's auth cookie
     # (the portal and API can be on different domains), so validate this scoped
     # token before falling back to normal dashboard user authentication.
-    if websocket.query_params.get("channel") == "input":
+    channel = websocket.query_params.get("channel")
+    if channel in {"dashboard", "input"}:
         state = remote_session_manager.get_session(session_id)
-        input_token = websocket.query_params.get("token")
-        if state is None or not state.valid_input_token(input_token):
+        session_token = websocket.query_params.get("token")
+        if state is None or not state.valid_input_token(session_token):
             await websocket.close(code=4401)
             return
         session = await remote_session_manager.connect_dashboard(session_id, websocket)
