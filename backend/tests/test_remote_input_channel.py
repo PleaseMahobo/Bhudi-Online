@@ -142,6 +142,10 @@ def test_authenticated_input_channel_is_separate_and_timestamped() -> None:
             agent_ws.receive_json()
             dashboard_ws.receive_json()
 
+            # The input channel must authenticate with its scoped session token,
+            # not depend on the portal's access_token cookie being present on the
+            # API-origin WebSocket handshake.
+            client.cookies.delete("access_token")
             with client.websocket_connect(
                 f"/remote-access/sessions/{session_id}/dashboard?channel=input&token={input_token}"
             ) as input_dashboard_ws:
