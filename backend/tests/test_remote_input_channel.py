@@ -147,6 +147,11 @@ def test_authenticated_input_channel_is_separate_and_timestamped() -> None:
             # not depend on the portal's access_token cookie being present on the
             # API-origin WebSocket handshake.
             client.cookies.delete("access_token")
+            # Dashboard/video socket also uses the scoped session capability.
+            with client.websocket_connect(
+                f"/remote-access/sessions/{session_id}/dashboard?channel=dashboard&token={input_token}"
+            ) as scoped_dashboard_ws:
+                assert scoped_dashboard_ws.receive_json()["type"] == "session_state"
             with client.websocket_connect(
                 f"/remote-access/sessions/{session_id}/dashboard?channel=input&token={input_token}"
             ) as input_dashboard_ws:
