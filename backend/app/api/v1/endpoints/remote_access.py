@@ -467,6 +467,28 @@ async def dashboard_session_stream(
     session_id: str,
     db: Session = Depends(get_db),
 ) -> None:
+    # The input socket uses a short-lived, per-session capability token
+    # returned only to the authenticated user who created the remote session.
+    # Browser WebSockets to the API origin may not carry the portal's auth cookie
+    # (the portal and API can be on different domains), so validate this scoped
+    # token before falling back to normal dashboard user authentication.
+    if websocket.query_params.get("channel") == "input":
+        state = remote_session_manager.get_session(session_id)
+        input_token = websocket.query_params.get("token")
+        if state is None or not state.valid_input_token(input_token):
+            await websocket.close(code=4401)
+            return
+        session = await remote_session_manager.connect_dashboard(session_id, websocket)
+        if session is None:
+            return
+        try:
+            while True:
+                message = await websocket.receive_json()
+                await remote_session_manager.relay_dashboard_message(session_id, message)
+        except WebSocketDisconnect:
+            await remote_session_manager.disconnect_dashboard(session_id, websocket)
+        return
+
     # Browser WebSockets cannot reliably set Authorization headers in every
     # client; accept the same secure access_token cookie used by the portal.
     token = None
