@@ -54,6 +54,7 @@ class RemoteSessionState:
     metadata: dict[str, Any] = field(default_factory=dict)
     created_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     input_token: str = field(default_factory=lambda: secrets.token_urlsafe(32))
+    dashboard_token: str = field(default_factory=lambda: secrets.token_urlsafe(32))
     dashboard_connections: list[WebSocket] = field(default_factory=list)
     agent_connection: WebSocket | None = None
     dashboard_input_connections: list[WebSocket] = field(default_factory=list)
@@ -82,6 +83,9 @@ class RemoteSessionState:
 
     def valid_input_token(self, token: str | None) -> bool:
         return bool(token) and secrets.compare_digest(str(token), self.input_token)
+
+    def valid_dashboard_token(self, token: str | None) -> bool:
+        return bool(token) and secrets.compare_digest(str(token), self.dashboard_token)
 
 
 class RemoteSessionManager:
@@ -142,8 +146,8 @@ class RemoteSessionManager:
 
         if websocket.query_params.get("channel") == "input":
             token = websocket.query_params.get("token")
-            if not state.valid_input_token(token):
-                await websocket.send_json({"type": "error", "message": "Invalid remote input credentials."})
+            if not state.valid_dashboard_token(token):
+                await websocket.send_json({"type": "error", "message": "Invalid dashboard credentials."})
                 await websocket.close(code=1008)
                 return None
             state.dashboard_input_connections.append(websocket)
