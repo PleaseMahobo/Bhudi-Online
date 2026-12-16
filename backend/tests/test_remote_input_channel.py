@@ -154,6 +154,8 @@ def test_authenticated_input_channel_is_separate_and_timestamped() -> None:
         ) as agent_ws:
             agent_ws.receive_json()
             dashboard_ws.receive_json()
+            agent_ws.send_json({"type": "desktop_ready", "capabilities": ["keyboard_physical_v1", "clipboard_text_v1"]})
+            dashboard_ws.receive_json()
 
             # The input channel must authenticate with its scoped session token,
             # not depend on the portal's access_token cookie being present on the
@@ -260,6 +262,8 @@ def test_clipboard_relay_is_session_scoped_bounded_and_not_transcribed() -> None
         ) as agent_ws:
             assert agent_ws.receive_json()["type"] == "session_attached"
             dashboard_ws.receive_json()  # agent_connected
+            agent_ws.send_json({"type": "desktop_ready", "capabilities": ["keyboard_physical_v1", "clipboard_text_v1"]})
+            dashboard_ws.receive_json()  # desktop_ready
             dashboard_ws.send_json({
                 "type": "clipboard_set",
                 "request_id": "clipboard-before-opt-in",
