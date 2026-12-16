@@ -36,6 +36,8 @@ _NON_TRANSCRIPT_TYPES = frozenset(
         "session_attached",
         "agent_connected",
         "agent_disconnected",
+        "clipboard_ack",
+        "clipboard_data",
     }
 )
 
@@ -253,12 +255,75 @@ class RemoteSessionManager:
         if state is None:
             return
 
-        if message.get("type") in _INPUT_EVENT_TYPES:
+        message_type = str(message.get("type") or "")
+
+        # Clipboard is opt-in at the UI and is only relayed over the authenticated
+        # desktop session's primary socket. Never put clipboard payloads in the
+        # transcript or a reconnect queue.
+        if message_type in {"clipboard_set", "clipboard_get"}:
+            request_id = str(message.get("request_id") or "")
+            text_value = message.get("data", "")
+            valid_text = isinstance(text_value, str)
+            size = len(text_value.encode("utf-8")) if valid_text else 0
+            error = None
+            if state.session_type != "desktop" or state.status == "closed":
+                error = "Clipboard is available only in an active desktop session."
+            elif not request_id or len(request_id) > 128:
+                error = "Clipboard request identifier is invalid."
+            elif message_type == "clipboard_set" and (not valid_text or size > 65536):
+                error = "Clipboard text must be plain text no larger than 64 KiB."
+            elif message_type == "clipboard_get" and text_value not in ("", None):
+                error = "Clipboard read requests must not include data."
+            if error:
+                for websocket in list(state.dashboard_connections):
+                    try:
+                        await websocket.send_json({
+                            "type": "clipboard_ack", "session_id": state.session_id,
+                            "request_id": request_id, "op": message_type,
+                            "status": "error", "message": error,
+                        })
+                    except Exception:
+                        pass
+                return
+            if state.agent_connection is None:
+                for websocket in list(state.dashboard_connections):
+                    try:
+                        await websocket.send_json({
+                            "type": "clipboard_ack", "session_id": state.session_id,
+                            "request_id": request_id, "op": message_type,
+                            "status": "error", "message": "Remote agent is disconnected; clipboard request was not sent.",
+                        })
+                    except Exception:
+                        pass
+                return
+            await state.agent_connection.send_json({
+                "type": "dashboard_message",
+                "payload": {
+                    "type": message_type,
+                    "session_id": state.session_id,
+                    "request_id": request_id,
+                    "origin_id": str(message.get("origin_id") or "")[:128],
+                    **({"data": text_value} if message_type == "clipboard_set" else {}),
+                },
+            })
+            return
+
+        if message_type in _INPUT_EVENT_TYPES:
             enriched = dict(message)
             enriched["backend_received_at_ms"] = _now_ms()
             envelope = {"type": "input", "payload": enriched}
             if state.agent_input_connection is None:
-                state.pending_input_messages.append(envelope)
+                # Never queue stale keydown events: replaying them after reconnect
+                # can leave a modifier or key held indefinitely.
+                for websocket in list(state.dashboard_input_connections):
+                    try:
+                        await websocket.send_json({
+                            "type": "input_error",
+                            "event_id": str(message.get("event_id") or ""),
+                            "message": "Remote input channel is unavailable; event was not delivered.",
+                        })
+                    except Exception:
+                        pass
                 return
             await state.agent_input_connection.send_json(envelope)
             return
