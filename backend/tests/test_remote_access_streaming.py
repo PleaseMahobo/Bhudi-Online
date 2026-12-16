@@ -135,7 +135,20 @@ def test_terminal_session_relays_dashboard_input_and_agent_output(monkeypatch) -
             connected = dashboard_ws.receive_json()
             assert connected["type"] == "agent_connected"
 
-            # Verify the legacy portal payload is normalized for the native agent.\n            dashboard_ws.send_json({"type": "terminal_input", "data": "whoami\\n"})\n            agent_message = agent_ws.receive_json()\n            assert agent_message["type"] == "dashboard_message"\n            assert agent_message["payload"]["type"] == "command"\n            assert agent_message["payload"]["command"] == "whoami"\n\n            # Verify the current command envelope also reaches the agent.\n            dashboard_ws.send_json({"type": "command", "command": "hostname"})\n            agent_command = agent_ws.receive_json()\n            assert agent_command["type"] == "dashboard_message"\n            assert agent_command["payload"]["type"] == "command"\n            assert agent_command["payload"]["command"] == "hostname"\n\n            agent_ws.send_json({"type": "output", "session_id": session_id, "stream": "stdout", "data": "bhudi\\\\operator"})
+            # Verify the legacy portal payload is normalized for the native agent.
+            dashboard_ws.send_json({"type": "terminal_input", "data": "whoami\n"})
+            agent_message = agent_ws.receive_json()
+            assert agent_message["type"] == "dashboard_message"
+            assert agent_message["payload"]["type"] == "command"
+            assert agent_message["payload"]["command"] == "whoami"
+
+            # Verify the current command envelope also reaches the agent.
+            dashboard_ws.send_json({"type": "command", "command": "hostname"})
+            agent_command = agent_ws.receive_json()
+            assert agent_command["type"] == "dashboard_message"
+            assert agent_command["payload"]["type"] == "command"
+            assert agent_command["payload"]["command"] == "hostname"
+            agent_ws.send_json({"type": "output", "session_id": session_id, "stream": "stdout", "data": "bhudi\\\\operator"})
             output = dashboard_ws.receive_json()
             assert output["type"] == "output"
             assert output["data"] == "bhudi\\operator"
