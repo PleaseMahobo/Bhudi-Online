@@ -19,7 +19,7 @@ permissions:
   contents: read
 
 env:
-  AGENT_VERSION: "2.2.15"
+  AGENT_VERSION: "2.2.16"
 
 jobs:
   build:
@@ -108,46 +108,6 @@ jobs:
           name: bhudi-agent-native
           path: agent/native/dist/*
 
-      - name: Publish native release assets
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: agent-native-latest
-          name: Bhudi Native Agent (no Python)
-          body: |
-            ## Standalone agents **2.2.15**
-
-            | File | Notes |
-            |------|-------|
-            | `BhudiAgent-Setup-BASE.exe` | Generic base executable; portal appends authenticated tenant bootstrap at download time |
-            | `bhudi-agent-setup.msi` | Generic MSI package (not customer-bound; not offered by portal) |
-            | `bhudi-agent.exe` / `bhudi-support.exe` | Binaries |
-
-            Only the authenticated portal EXE download produces a customer-bound installer. Do not distribute the BASE executable directly.
-
-            After install: `bhudi-agent.exe version` must print **2.2.15**.
-          files: |
-            agent/native/dist/BhudiAgent-Setup-BASE.exe
-            agent/native/dist/bhudi-agent.exe
-            agent/native/dist/bhudi-agent-windows-amd64.exe
-            agent/native/dist/bhudi-support.exe
-            agent/native/dist/bhudi-agent-linux-amd64
-            agent/native/dist/bhudi-agent-linux-arm64
-            agent/native/dist/bhudi-agent-darwin-amd64
-            agent/native/dist/bhudi-agent-darwin-arm64
-          make_latest: true
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Remove legacy generic customer-installer filename
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          if gh release view agent-native-latest --json assets --jq '.assets[].name' | grep -Fxq 'BhudiAgent-Setup.exe'; then
-            gh release delete-asset agent-native-latest BhudiAgent-Setup.exe --yes
-          fi
-
   msi:
     needs: build
     runs-on: windows-latest
@@ -182,11 +142,3 @@ jobs:
         with:
           name: bhudi-agent-msi
           path: agent/msi/bhudi-agent-setup.msi
-      - name: Publish MSI release asset
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: agent-native-latest
-          files: agent/msi/bhudi-agent-setup.msi
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
