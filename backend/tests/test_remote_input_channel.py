@@ -335,6 +335,14 @@ def test_clipboard_relay_is_session_scoped_bounded_and_not_transcribed() -> None
             assert rejected["status"] == "error"
             assert "64 KiB" in rejected["message"]
 
+            dashboard_ws.send_json({
+                "type": "clipboard_get",
+                "request_id": "clipboard-read-1",
+                "origin_id": "portal-test",
+            })
+            read_request = agent_ws.receive_json()
+            assert read_request["type"] == "dashboard_message"
+            assert read_request["payload"]["type"] == "clipboard_get"
             agent_ws.send_json({
                 "type": "clipboard_data",
                 "session_id": session_id,
