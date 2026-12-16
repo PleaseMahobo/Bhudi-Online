@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import uuid
+from collections import deque
 from datetime import datetime, timezone
 
 from fastapi import FastAPI
@@ -259,6 +260,16 @@ def test_clipboard_relay_is_session_scoped_bounded_and_not_transcribed() -> None
         ) as agent_ws:
             assert agent_ws.receive_json()["type"] == "session_attached"
             dashboard_ws.receive_json()  # agent_connected
+            dashboard_ws.send_json({
+                "type": "clipboard_set",
+                "request_id": "clipboard-before-opt-in",
+                "origin_id": "portal-test",
+                "data": "must not be relayed",
+            })
+            denied = dashboard_ws.receive_json()
+            assert denied["type"] == "clipboard_ack"
+            assert denied["status"] == "error"
+            assert "not enabled" in denied["message"]
             dashboard_ws.send_json({"type": "clipboard_enable", "enabled": True})
             permission = dashboard_ws.receive_json()
             assert permission["type"] == "clipboard_permission"
@@ -314,3 +325,31 @@ def test_clipboard_relay_is_session_scoped_bounded_and_not_transcribed() -> None
     state = remote_access.remote_session_manager.get_session(session_id)
     assert state is not None
     assert all("private clipboard contents" not in str(item) for item in state.transcript)
+
+
+
+def test_disconnected_input_channel_returns_error_instead_of_queueing_keys() -> None:
+    client = _build_client()
+    queued = client.post(
+        "/remote-access/desktop",
+        json={"agent_id": TEST_AGENT_ID, "session_mode": "control", "display_protocol": "native"},
+    )
+    session_id = queued.json()["session_id"]
+    dashboard_token = queued.json()["dashboard_token"]
+    state = remote_access.remote_session_manager.get_session(session_id)
+    assert state is not None
+
+    with client.websocket_connect(
+        f"/remote-access/sessions/{session_id}/dashboard?channel=input&token={dashboard_token}"
+    ) as input_dashboard_ws:
+        assert input_dashboard_ws.receive_json()["type"] == "input_channel_ready"
+        input_dashboard_ws.send_json({
+            "type": "keydown",
+            "event_id": "lost-keydown-1",
+            "key": "Control",
+            "code": "ControlLeft",
+        })
+        failure = input_dashboard_ws.receive_json()
+        assert failure["type"] == "input_error"
+        assert failure["event_id"] == "lost-keydown-1"
+        assert state.pending_input_messages == deque()
