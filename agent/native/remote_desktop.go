@@ -417,6 +417,14 @@ func runDesktopInputChannel(wsURL, sessionID, inputToken, agentToken string, fra
 		return
 	}
 
+	pressedKeys := make(map[string]map[string]any)
+	defer func() {
+		for _, keyEvent := range pressedKeys {
+			keyEvent["type"] = "keyup"
+			keyEvent["synthetic_release"] = true
+			applyDesktopInputAt(keyEvent, frameW, frameH, originX, originY)
+		}
+	}()
 	for {
 		_, raw, err := conn.ReadMessage()
 		if err != nil {
@@ -463,6 +471,10 @@ func runDesktopInputChannel(wsURL, sessionID, inputToken, agentToken string, fra
 		ev["_nh"] = float64(frameH)
 		ev["_ox"] = float64(originX)
 		ev["_oy"] = float64(originY)
+		keyCode := strVal(ev["code"])
+		if keyCode == "" { keyCode = strVal(ev["key"]) }
+		if strVal(ev["type"]) == "keydown" && keyCode != "" { pressedKeys[keyCode] = map[string]any{"type": "keyup", "key": ev["key"], "code": ev["code"]} }
+		if strVal(ev["type"]) == "keyup" { delete(pressedKeys, keyCode) }
 		applyDesktopInputAt(ev, frameW, frameH, originX, originY)
 		windowsInputAt := time.Now().UnixMilli()
 		timing.set(eventID, windowsInputAt)
