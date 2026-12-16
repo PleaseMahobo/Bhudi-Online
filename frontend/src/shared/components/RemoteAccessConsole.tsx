@@ -50,22 +50,27 @@ export default function RemoteAccessConsole() {
   const loadDevices = useCallback(async () => { try { const rows = await getDevices().catch(() => []); setDevices(Array.isArray(rows) ? (rows as Device[]) : []); } catch { setDevices([]); } }, []);
   useEffect(() => { void loadDevices(); const id = setInterval(loadDevices, 15000); return () => clearInterval(id); }, [loadDevices]);
   useEffect(() => { const a = searchParams.get('agent') || searchParams.get('device') || ''; const m = searchParams.get('mode'); if (a) setAgentId(a); if (m === 'desktop' || m === 'terminal') setMode(m); }, [searchParams]);
-  useEffect(() => () => { inputWsRef.current?.close(); wsRef.current?.close(); }, []);
+  useEffect(() => () => { releasePressedKeys(); inputWsRef.current?.close(); wsRef.current?.close(); }, []);
+  useEffect(() => { const blur = () => releasePressedKeys(); const visibility = () => { if (document.visibilityState !== 'visible') releasePressedKeys(); }; window.addEventListener('blur', blur); document.addEventListener('visibilitychange', visibility); return () => { window.removeEventListener('blur', blur); document.removeEventListener('visibilitychange', visibility); }; });
   function deviceAgentId(d: Device): string { return String(d.agent_id || d.device_id || d.id || ''); }
-  function sendInput(payload: Record<string, unknown>) {
-    const ws = inputWsRef.current?.readyState === WebSocket.OPEN ? inputWsRef.current : wsRef.current?.readyState === WebSocket.OPEN ? wsRef.current : null;
-    if (!ws) return;
+  function sendInput(payload: Record<string, unknown>): boolean {
+    const type = String(payload.type || '');
+    const desktopEvent = ['mouse', 'mousemove', 'mousedown', 'mouseup', 'click', 'wheel', 'keydown', 'keyup', 'keypress', 'keyboard'].includes(type);
+    const ws = desktopEvent ? (inputWsRef.current?.readyState === WebSocket.OPEN ? inputWsRef.current : null) : (wsRef.current?.readyState === WebSocket.OPEN ? wsRef.current : null);
+    if (!ws) { setError(desktopEvent ? 'Input not sent: authenticated control channel unavailable.' : 'Session connection unavailable.'); return false; }
+    if (desktopEvent && pendingInputsRef.current.size >= MAX_PENDING_INPUTS) { setError('Input queue full; event was not sent.'); return false; }
     const eventId = `input-${Date.now()}-${inputSeqRef.current + 1}`;
     inputSeqRef.current += 1;
     const browserSentAtMs = Date.now();
     const message = { ...payload, event_id: eventId, browser_sent_at_ms: browserSentAtMs };
-    pendingInputsRef.current.set(eventId, { browserSentAtMs, ackAtMs: 0 });
-    while (pendingInputsRef.current.size > MAX_PENDING_INPUTS) {
-      const oldest = pendingInputsRef.current.keys().next().value;
-      if (typeof oldest !== 'string') break;
-      pendingInputsRef.current.delete(oldest);
-    }
-    try { ws.send(JSON.stringify(message)); } catch { pendingInputsRef.current.delete(eventId); }
+    if (desktopEvent) pendingInputsRef.current.set(eventId, { browserSentAtMs, ackAtMs: 0 });
+    try { ws.send(JSON.stringify(message)); return true; }
+    catch { pendingInputsRef.current.delete(eventId); setError('Input send failed; event was not delivered.'); return false; }
+  }
+  function releasePressedKeys() {
+    const keys = Array.from(pressedKeysRef.current.values());
+    pressedKeysRef.current.clear();
+    for (const item of keys) sendInput({ type: 'keyup', key: item.key, code: item.code, synthetic_release: true });
   }
   function drawFrame(b64: string, w?: number, h?: number, inputEventId?: string, seq?: number) {
     const canvas = canvasRef.current; if (!canvas) return;
@@ -125,7 +130,7 @@ export default function RemoteAccessConsole() {
       }
     } catch (e) { setError(e instanceof Error ? e.message : 'Failed to start session'); setStatus('Failed'); } finally { setBusy(false); }
   }
-  function stopSession() { inputWsRef.current?.close(); inputWsRef.current = null; wsRef.current?.close(); wsRef.current = null; setSessionId(null); setStatus('Disconnected'); setHasFrame(false); setInputLatencyMs(null); pendingInputsRef.current.clear(); frameBusyRef.current = false; }
+  function stopSession() { releasePressedKeys(); setClipboardEnabled(false); setRemoteClipboardText(null); inputWsRef.current?.close(); inputWsRef.current = null; wsRef.current?.close(); wsRef.current = null; setSessionId(null); setStatus('Disconnected'); setHasFrame(false); setInputLatencyMs(null); pendingInputsRef.current.clear(); frameBusyRef.current = false; }
   function sendTerm() { const cmd = termInput.trim(); if (!cmd) return; sendInput({ type: 'command', command: cmd }); setTermLog((prev) => prev + `\n> ${cmd}\n`); setTermInput(''); }
   function canvasCoords(e: React.MouseEvent<HTMLCanvasElement>) { const canvas = canvasRef.current; if (!canvas) return { x: 0, y: 0 }; const rect = canvas.getBoundingClientRect(); if (rect.width <= 0 || rect.height <= 0) return { x: 0, y: 0 }; const localX = Math.max(0, Math.min(rect.width, e.clientX - rect.left)); const localY = Math.max(0, Math.min(rect.height, e.clientY - rect.top)); return { x: Number((localX / rect.width).toFixed(6)), y: Number((localY / rect.height).toFixed(6)) }; }
   function onCanvasMouseDown(e: React.MouseEvent<HTMLCanvasElement>) { e.preventDefault(); e.currentTarget.focus(); const { x, y } = canvasCoords(e); sendInput({ type: 'mousedown', button: mouseButtonName(e.button), x, y }); }
