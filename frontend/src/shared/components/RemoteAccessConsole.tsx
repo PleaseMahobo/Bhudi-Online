@@ -147,7 +147,7 @@ export default function RemoteAccessConsole() {
         inputWs.onopen = () => setStatus('Control connected — waiting for agent');
         inputWs.onerror = () => setError('Remote control input channel failed to authenticate.');
         inputWs.onclose = () => { if (inputWsRef.current === inputWs) inputWsRef.current = null; };
-        inputWs.onmessage = (ev) => { try { const msg = JSON.parse(String(ev.data)); if (msg.type === 'input_ack' && msg.event_id) { const timing = pendingInputsRef.current.get(String(msg.event_id)); if (timing) { timing.ackAtMs = Date.now(); timing.windowsInputAtMs = Number(msg.windows_input_at_ms || 0) || undefined; pendingInputsRef.current.set(String(msg.event_id), timing); } } else if (msg.type === 'input_error') { setError(String(msg.message || 'Remote control input error')); } } catch {} };
+        inputWs.onmessage = (ev) => { try { const msg = JSON.parse(String(ev.data)); if (msg.type === 'input_ack' && msg.event_id) { const timing = pendingInputsRef.current.get(String(msg.event_id)); if (timing) { timing.ackAtMs = Date.now(); timing.windowsInputAtMs = Number(msg.windows_input_at_ms || 0) || undefined; setInputLatencyMs(Math.max(0, timing.ackAtMs - timing.browserSentAtMs)); pendingInputsRef.current.delete(String(msg.event_id)); } } else if (msg.type === 'input_error') { if (msg.event_id) pendingInputsRef.current.delete(String(msg.event_id)); setError(String(msg.message || 'Remote control input error')); } } catch {} };
       }
     } catch (e) { setError(e instanceof Error ? e.message : 'Failed to start session'); setStatus('Failed'); } finally { setBusy(false); }
   }
