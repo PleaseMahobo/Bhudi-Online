@@ -94,14 +94,14 @@ jobs:
           GOOS: windows
           GOARCH: amd64
           CGO_ENABLED: "0"
-        run: go build -tags release -ldflags="-s -w -H=windowsgui" -o ../../native/dist/BhudiAgent-Setup.exe .
+        run: go build -tags release -ldflags="-s -w -H=windowsgui" -o ../../native/dist/BhudiAgent-Setup-BASE.exe .
 
       - name: Verify installer build inputs and bootstrap parser
         run: |
-          test -s agent/native/dist/BhudiAgent-Setup.exe
+          test -s agent/native/dist/BhudiAgent-Setup-BASE.exe
           test -s agent/cmd/bhudi-agent-setup/bhudi-agent.exe
           test -s agent/native/dist/bhudi-support.exe
-          strings agent/native/dist/BhudiAgent-Setup.exe | grep -q 'BHUDI_BOOTSTRAP_V1'
+          strings agent/native/dist/BhudiAgent-Setup-BASE.exe | grep -q 'BHUDI_BOOTSTRAP_V1'
 
       - uses: actions/upload-artifact@v4
         with:
@@ -119,15 +119,15 @@ jobs:
 
             | File | Notes |
             |------|-------|
-            | `BhudiAgent-Setup.exe` | Windows installer v2.2.15 — adaptive remote desktop FPS + freeze recovery |
-            | `bhudi-agent-setup.msi` | Intune/GPO |
+            | `BhudiAgent-Setup-BASE.exe` | Generic base executable; portal appends authenticated tenant bootstrap at download time |
+            | `bhudi-agent-setup.msi` | Generic MSI package (not customer-bound; not offered by portal) |
             | `bhudi-agent.exe` / `bhudi-support.exe` | Binaries |
 
-            Portal download embeds enrollment automatically.
+            Only the authenticated portal EXE download produces a customer-bound installer. Do not distribute the BASE executable directly.
 
             After install: `bhudi-agent.exe version` must print **2.2.15**.
           files: |
-            agent/native/dist/BhudiAgent-Setup.exe
+            agent/native/dist/BhudiAgent-Setup-BASE.exe
             agent/native/dist/bhudi-agent.exe
             agent/native/dist/bhudi-agent-windows-amd64.exe
             agent/native/dist/bhudi-support.exe
