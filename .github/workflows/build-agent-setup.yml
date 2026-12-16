@@ -44,6 +44,10 @@ jobs:
           go mod download
           go mod verify
 
+      - name: Run native agent Go tests
+        working-directory: agent/native
+        run: go test ./... -count=1
+
       - name: Build native binaries
         working-directory: agent/native
         run: |
