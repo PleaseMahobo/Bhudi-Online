@@ -61,12 +61,13 @@ export default function RemoteAccessConsole() {
     if (keyboardEvent && !desktopCapabilities.includes('keyboard_physical_v1')) { setError('Keyboard input unavailable: waiting for a compatible agent protocol handshake. Upgrade to Bhudi Agent 2.2.15 or later.'); return false; }
     const ws = desktopEvent ? (inputWsRef.current?.readyState === WebSocket.OPEN ? inputWsRef.current : null) : (wsRef.current?.readyState === WebSocket.OPEN ? wsRef.current : null);
     if (!ws) { setError(desktopEvent ? 'Input not sent: authenticated control channel unavailable.' : 'Session connection unavailable.'); return false; }
-    if (desktopEvent && pendingInputsRef.current.size >= MAX_PENDING_INPUTS) { setError('Input queue full; event was not sent.'); return false; }
+    const safetyRelease = payload.synthetic_release === true;
+    if (desktopEvent && pendingInputsRef.current.size >= MAX_PENDING_INPUTS && !safetyRelease) { setError('Input queue full; event was not sent.'); return false; }
     const eventId = `input-${Date.now()}-${inputSeqRef.current + 1}`;
     inputSeqRef.current += 1;
     const browserSentAtMs = Date.now();
     const message = { ...payload, event_id: eventId, browser_sent_at_ms: browserSentAtMs };
-    if (desktopEvent) { pendingInputsRef.current.set(eventId, { browserSentAtMs, ackAtMs: 0 }); window.setTimeout(() => { if (pendingInputsRef.current.has(eventId)) { pendingInputsRef.current.delete(eventId); setError('No acknowledgement received for input event ' + eventId + '. Check the remote control channel.'); } }, 8000); }
+    if (desktopEvent && !safetyRelease) { pendingInputsRef.current.set(eventId, { browserSentAtMs, ackAtMs: 0 }); window.setTimeout(() => { if (pendingInputsRef.current.has(eventId)) { pendingInputsRef.current.delete(eventId); setError('No acknowledgement received for input event ' + eventId + '. Check the remote control channel.'); } }, 8000); }
     try { ws.send(JSON.stringify(message)); return true; }
     catch { pendingInputsRef.current.delete(eventId); setError('Input send failed; event was not delivered.'); return false; }
   }
