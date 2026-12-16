@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import uuid
+from contextlib import contextmanager
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -24,7 +25,8 @@ TEST_AGENT_ID = "33333333-3333-4333-8333-33333333333c"
 TEST_AGENT_TOKEN = "stream-test-agent-token"
 
 
-def _build_client() -> TestClient:
+@contextmanager
+def _build_client():
     engine = create_engine(
         "sqlite:///:memory:",
         future=True,
@@ -90,9 +92,11 @@ def _build_client() -> TestClient:
     app.dependency_overrides[get_db] = override_get_db
     app.dependency_overrides[get_current_user] = lambda: test_user
     app.dependency_overrides[require_mfa_for_actions] = lambda: test_user
-    client = TestClient(app)
-    client.cookies.set("access_token", create_access_token(subject=str(test_user.id)))
-    return client
+    # Keep simultaneous dashboard/agent WebSockets on the same AnyIO portal.
+    # Separate TestClient portals can deadlock cross-WebSocket relays in tests.
+    with TestClient(app) as client:
+        client.cookies.set("access_token", create_access_token(subject=str(test_user.id)))
+        yield client
 
 
 def test_terminal_session_relays_dashboard_input_and_agent_output(monkeypatch) -> None:
@@ -104,95 +108,95 @@ def test_terminal_session_relays_dashboard_input_and_agent_output(monkeypatch) -
         original_close(db)
 
     monkeypatch.setattr(Session, "close", tracking_close)
-    client = _build_client()
-    queue_response = client.post(
-        "/remote-access/terminal",
-        json={
-            "agent_id": TEST_AGENT_ID,
-            "shell": "powershell",
-            "interactive": True,
-        },
-    )
-    assert queue_response.status_code == 201
-    payload = queue_response.json()
-    session_id = payload["session_id"]
-    closes_before_streams = len(closed_sessions)
+    with _build_client() as client:
+        queue_response = client.post(
+            "/remote-access/terminal",
+            json={
+                "agent_id": TEST_AGENT_ID,
+                "shell": "powershell",
+                "interactive": True,
+            },
+        )
+        assert queue_response.status_code == 201
+        payload = queue_response.json()
+        session_id = payload["session_id"]
+        closes_before_streams = len(closed_sessions)
 
-    with client.websocket_connect(f"/remote-access/sessions/{session_id}/dashboard") as dashboard_ws:
-        assert len(closed_sessions) > closes_before_streams
-        closes_after_dashboard_auth = len(closed_sessions)
-        initial = dashboard_ws.receive_json()
-        assert initial["type"] == "session_state"
+        with client.websocket_connect(f"/remote-access/sessions/{session_id}/dashboard") as dashboard_ws:
+            assert len(closed_sessions) > closes_before_streams
+            closes_after_dashboard_auth = len(closed_sessions)
+            initial = dashboard_ws.receive_json()
+            assert initial["type"] == "session_state"
 
-        with client.websocket_connect(
-            f"/remote-access/sessions/{session_id}/agent/{TEST_AGENT_ID}",
-            headers={"Authorization": f"Bearer {TEST_AGENT_TOKEN}"},
-        ) as agent_ws:
-            assert len(closed_sessions) > closes_after_dashboard_auth
-            attached = agent_ws.receive_json()
-            assert attached["type"] == "session_attached"
+            with client.websocket_connect(
+                f"/remote-access/sessions/{session_id}/agent/{TEST_AGENT_ID}",
+                headers={"Authorization": f"Bearer {TEST_AGENT_TOKEN}"},
+            ) as agent_ws:
+                assert len(closed_sessions) > closes_after_dashboard_auth
+                attached = agent_ws.receive_json()
+                assert attached["type"] == "session_attached"
 
-            connected = dashboard_ws.receive_json()
-            assert connected["type"] == "agent_connected"
+                connected = dashboard_ws.receive_json()
+                assert connected["type"] == "agent_connected"
 
-            # Verify the legacy portal payload is normalized for the native agent.
-            dashboard_ws.send_json({"type": "terminal_input", "data": "whoami\n"})
-            agent_message = agent_ws.receive_json()
-            assert agent_message["type"] == "dashboard_message"
-            assert agent_message["payload"]["type"] == "command"
-            assert agent_message["payload"]["command"] == "whoami"
+                # Verify the legacy portal payload is normalized for the native agent.
+                dashboard_ws.send_json({"type": "terminal_input", "data": "whoami\n"})
+                agent_message = agent_ws.receive_json()
+                assert agent_message["type"] == "dashboard_message"
+                assert agent_message["payload"]["type"] == "command"
+                assert agent_message["payload"]["command"] == "whoami"
 
-            # Verify the current command envelope also reaches the agent.
-            dashboard_ws.send_json({"type": "command", "command": "hostname"})
-            agent_command = agent_ws.receive_json()
-            assert agent_command["type"] == "dashboard_message"
-            assert agent_command["payload"]["type"] == "command"
-            assert agent_command["payload"]["command"] == "hostname"
-            agent_ws.send_json({"type": "output", "session_id": session_id, "stream": "stdout", "data": "bhudi-operator"})
-            output = dashboard_ws.receive_json()
-            assert output["type"] == "output"
-            assert output["data"] == "bhudi-operator"
+                # Verify the current command envelope also reaches the agent.
+                dashboard_ws.send_json({"type": "command", "command": "hostname"})
+                agent_command = agent_ws.receive_json()
+                assert agent_command["type"] == "dashboard_message"
+                assert agent_command["payload"]["type"] == "command"
+                assert agent_command["payload"]["command"] == "hostname"
+                agent_ws.send_json({"type": "output", "session_id": session_id, "stream": "stdout", "data": "bhudi-operator"})
+                output = dashboard_ws.receive_json()
+                assert output["type"] == "output"
+                assert output["data"] == "bhudi-operator"
 
-    session_response = client.get(f"/remote-access/sessions/{session_id}")
-    assert session_response.status_code == 200
-    session_payload = session_response.json()
-    assert session_payload["session_type"] == "terminal"
-    assert session_payload["transcript_length"] >= 1
+        session_response = client.get(f"/remote-access/sessions/{session_id}")
+        assert session_response.status_code == 200
+        session_payload = session_response.json()
+        assert session_payload["session_type"] == "terminal"
+        assert session_payload["transcript_length"] >= 1
 
 
 def test_desktop_session_relays_control_events_and_close() -> None:
-    client = _build_client()
-    queue_response = client.post(
-        "/remote-access/desktop",
-        json={
-            "agent_id": TEST_AGENT_ID,
-            "session_mode": "control",
-            "display_protocol": "rdp",
-        },
-    )
-    assert queue_response.status_code == 201
-    payload = queue_response.json()
-    session_id = payload["session_id"]
+    with _build_client() as client:
+        queue_response = client.post(
+            "/remote-access/desktop",
+            json={
+                "agent_id": TEST_AGENT_ID,
+                "session_mode": "control",
+                "display_protocol": "rdp",
+            },
+        )
+        assert queue_response.status_code == 201
+        payload = queue_response.json()
+        session_id = payload["session_id"]
 
-    with client.websocket_connect(f"/remote-access/sessions/{session_id}/dashboard") as dashboard_ws:
-        dashboard_ws.receive_json()
-        with client.websocket_connect(
-            f"/remote-access/sessions/{session_id}/agent/{TEST_AGENT_ID}",
-            headers={"Authorization": f"Bearer {TEST_AGENT_TOKEN}"},
-        ) as agent_ws:
-            agent_ws.receive_json()
+        with client.websocket_connect(f"/remote-access/sessions/{session_id}/dashboard") as dashboard_ws:
             dashboard_ws.receive_json()
+            with client.websocket_connect(
+                f"/remote-access/sessions/{session_id}/agent/{TEST_AGENT_ID}",
+                headers={"Authorization": f"Bearer {TEST_AGENT_TOKEN}"},
+            ) as agent_ws:
+                agent_ws.receive_json()
+                dashboard_ws.receive_json()
 
-            dashboard_ws.send_json({"type": "pointer", "x": 100, "y": 50, "buttons": 1})
-            control_message = agent_ws.receive_json()
-            assert control_message["type"] == "dashboard_message"
-            assert control_message["payload"]["type"] == "pointer"
+                dashboard_ws.send_json({"type": "pointer", "x": 100, "y": 50, "buttons": 1})
+                control_message = agent_ws.receive_json()
+                assert control_message["type"] == "dashboard_message"
+                assert control_message["payload"]["type"] == "pointer"
 
-            agent_ws.send_json({"type": "desktop_event_ack", "session_id": session_id, "event": "pointer", "payload": {"x": 100, "y": 50}})
-            acknowledged = dashboard_ws.receive_json()
-            assert acknowledged["type"] == "desktop_event_ack"
-            assert acknowledged["event"] == "pointer"
+                agent_ws.send_json({"type": "desktop_event_ack", "session_id": session_id, "event": "pointer", "payload": {"x": 100, "y": 50}})
+                acknowledged = dashboard_ws.receive_json()
+                assert acknowledged["type"] == "desktop_event_ack"
+                assert acknowledged["event"] == "pointer"
 
-    close_response = client.post(f"/remote-access/sessions/{session_id}/close")
-    assert close_response.status_code == 200
-    assert close_response.json()["status"] == "closed"
+        close_response = client.post(f"/remote-access/sessions/{session_id}/close")
+        assert close_response.status_code == 200
+        assert close_response.json()["status"] == "closed"
