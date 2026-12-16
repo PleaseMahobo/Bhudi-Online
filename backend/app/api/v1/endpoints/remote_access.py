@@ -523,6 +523,11 @@ async def dashboard_session_stream(
         await websocket.close(code=4401)
         return
 
+    # WebSocket handlers can remain open for hours. Release the request's
+    # database connection immediately after the one-time authorization check;
+    # the in-memory session manager handles the lifetime of the stream.
+    db.close()
+
     session = await remote_session_manager.connect_dashboard(session_id, websocket)
     if session is None:
         return
@@ -580,6 +585,11 @@ async def agent_session_stream(
     if device is None or state is None or state.agent_id != str(agent.id):
         await websocket.close(code=4404)
         return
+
+    # The agent/device records have been fully validated. Do not retain a
+    # pooled PostgreSQL connection for the lifetime of this WebSocket stream.
+    # The stream itself uses the in-memory remote session manager only.
+    db.close()
 
     session = await remote_session_manager.connect_agent(session_id, agent_id, websocket)
     if session is None:
