@@ -69,7 +69,7 @@ func sessionWSURL(serverURL, sessionID, agentID string) (string, error) {
 }
 
 func runTerminalSession(wsURL, sessionID, shellName, cwd, agentToken string) {
-	fmt.Printf("[remote-terminal] session=%s event=connecting\\n", sessionID)
+	fmt.Printf("[remote-terminal] session=%s event=connecting\n", sessionID)
 	dialer := websocket.Dialer{HandshakeTimeout: 20 * time.Second}
 	headers := http.Header{"Authorization": []string{"Bearer " + agentToken}}
 	conn, resp, err := dialer.Dial(wsURL, headers)
@@ -78,7 +78,7 @@ func runTerminalSession(wsURL, sessionID, shellName, cwd, agentToken string) {
 		if resp != nil {
 			status = resp.StatusCode
 		}
-		fmt.Printf("[remote-terminal] session=%s event=websocket_dial_failed status=%d err=%v\\n", sessionID, status, err)
+		fmt.Printf("[remote-terminal] session=%s event=websocket_dial_failed status=%d err=%v\n", sessionID, status, err)
 		return
 	}
 	defer conn.Close()
@@ -100,10 +100,10 @@ func runTerminalSession(wsURL, sessionID, shellName, cwd, agentToken string) {
 	_ = conn.SetReadDeadline(time.Now().Add(30 * time.Second))
 	_, _, err = conn.ReadMessage()
 	if err != nil {
-		fmt.Printf("[remote-terminal] session=%s event=attach_read_failed err=%v\\n", sessionID, err)
+		fmt.Printf("[remote-terminal] session=%s event=attach_read_failed err=%v\n", sessionID, err)
 		return
 	}
-	fmt.Printf("[remote-terminal] session=%s event=websocket_attached\\n", sessionID)
+	fmt.Printf("[remote-terminal] session=%s event=websocket_attached\n", sessionID)
 	_ = conn.SetReadDeadline(time.Time{})
 
 	shellPath := resolveShell(shellName)
@@ -120,32 +120,32 @@ func runTerminalSession(wsURL, sessionID, shellName, cwd, agentToken string) {
 	if cwd != "" {
 		cmd.Dir = cwd
 	}
-	fmt.Printf("[remote-terminal] session=%s event=shell_configured shell=%q platform=%s cwd_set=%t\\n", sessionID, shellPath, runtime.GOOS, cwd != "")
+	fmt.Printf("[remote-terminal] session=%s event=shell_configured shell=%q platform=%s cwd_set=%t\n", sessionID, shellPath, runtime.GOOS, cwd != "")
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
-		fmt.Printf("[remote-terminal] session=%s event=stdin_pipe_failed err=%v\\n", sessionID, err)
+		fmt.Printf("[remote-terminal] session=%s event=stdin_pipe_failed err=%v\n", sessionID, err)
 		_ = send(map[string]any{"type": "error", "session_id": sessionID, "message": "terminal stdin pipe unavailable"})
 		return
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		fmt.Printf("[remote-terminal] session=%s event=stdout_pipe_failed err=%v\\n", sessionID, err)
+		fmt.Printf("[remote-terminal] session=%s event=stdout_pipe_failed err=%v\n", sessionID, err)
 		_ = send(map[string]any{"type": "error", "session_id": sessionID, "message": "terminal stdout pipe unavailable"})
 		return
 	}
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
-		fmt.Printf("[remote-terminal] session=%s event=stderr_pipe_failed err=%v\\n", sessionID, err)
+		fmt.Printf("[remote-terminal] session=%s event=stderr_pipe_failed err=%v\n", sessionID, err)
 		_ = send(map[string]any{"type": "error", "session_id": sessionID, "message": "terminal stderr pipe unavailable"})
 		return
 	}
 	if err := cmd.Start(); err != nil {
-		fmt.Printf("[remote-terminal] session=%s event=shell_start_failed shell=%q err=%v\\n", sessionID, shellPath, err)
+		fmt.Printf("[remote-terminal] session=%s event=shell_start_failed shell=%q err=%v\n", sessionID, shellPath, err)
 		_ = send(map[string]any{"type": "error", "session_id": sessionID, "message": "terminal shell failed to start: " + err.Error()})
 		return
 	}
-	fmt.Printf("[remote-terminal] session=%s event=shell_started pid=%d shell=%q\\n", sessionID, cmd.Process.Pid, shellPath)
+	fmt.Printf("[remote-terminal] session=%s event=shell_started pid=%d shell=%q\n", sessionID, cmd.Process.Pid, shellPath)
 
 	if err := send(map[string]any{
 		"type":         "terminal_ready",
@@ -155,12 +155,12 @@ func runTerminalSession(wsURL, sessionID, shellName, cwd, agentToken string) {
 		"cwd":          cwd,
 		"agent_version": agentVersion,
 	}); err != nil {
-		fmt.Printf("[remote-terminal] session=%s event=terminal_ready_send_failed err=%v\\n", sessionID, err)
+		fmt.Printf("[remote-terminal] session=%s event=terminal_ready_send_failed err=%v\n", sessionID, err)
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
 		return
 	}
-	fmt.Printf("[remote-terminal] session=%s event=terminal_ready_sent agent_version=%s\\n", sessionID, agentVersion)
+	fmt.Printf("[remote-terminal] session=%s event=terminal_ready_sent agent_version=%s\n", sessionID, agentVersion)
 
 	stop := make(chan struct{})
 	var once sync.Once
@@ -178,23 +178,23 @@ func runTerminalSession(wsURL, sessionID, shellName, cwd, agentToken string) {
 			if n > 0 {
 				counter.Add(int64(n))
 				if firstChunk {
-					fmt.Printf("[remote-terminal] session=%s event=first_output stream=%s bytes=%d\\n", sessionID, stream, n)
+					fmt.Printf("[remote-terminal] session=%s event=first_output stream=%s bytes=%d\n", sessionID, stream, n)
 					firstChunk = false
 				}
 				if writeErr := send(map[string]any{
 					"type": "output", "session_id": sessionID,
 					"stream": stream, "data": string(buf[:n]),
 				}); writeErr != nil {
-					fmt.Printf("[remote-terminal] session=%s event=output_forward_failed stream=%s bytes=%d err=%v\\n", sessionID, stream, n, writeErr)
+					fmt.Printf("[remote-terminal] session=%s event=output_forward_failed stream=%s bytes=%d err=%v\n", sessionID, stream, n, writeErr)
 					closeStop()
 					return
 				}
 			}
 			if readErr != nil {
 				if readErr != io.EOF {
-					fmt.Printf("[remote-terminal] session=%s event=output_read_failed stream=%s err=%v\\n", sessionID, stream, readErr)
+					fmt.Printf("[remote-terminal] session=%s event=output_read_failed stream=%s err=%v\n", sessionID, stream, readErr)
 				}
-				fmt.Printf("[remote-terminal] session=%s event=output_stream_ended stream=%s total_bytes=%d\\n", sessionID, stream, counter.Load())
+				fmt.Printf("[remote-terminal] session=%s event=output_stream_ended stream=%s total_bytes=%d\n", sessionID, stream, counter.Load())
 				return
 			}
 		}
@@ -216,12 +216,12 @@ func runTerminalSession(wsURL, sessionID, shellName, cwd, agentToken string) {
 		for {
 			_, raw, readErr := conn.ReadMessage()
 			if readErr != nil {
-				fmt.Printf("[remote-terminal] session=%s event=websocket_disconnected err=%v\\n", sessionID, readErr)
+				fmt.Printf("[remote-terminal] session=%s event=websocket_disconnected err=%v\n", sessionID, readErr)
 				return
 			}
 			var message map[string]any
 			if json.Unmarshal(raw, &message) != nil {
-				fmt.Printf("[remote-terminal] session=%s event=invalid_websocket_json bytes=%d\\n", sessionID, len(raw))
+				fmt.Printf("[remote-terminal] session=%s event=invalid_websocket_json bytes=%d\n", sessionID, len(raw))
 				continue
 			}
 			msgType := strVal(message["type"])
@@ -231,28 +231,28 @@ func runTerminalSession(wsURL, sessionID, shellName, cwd, agentToken string) {
 			if msgType == "dashboard_message" {
 				inner, _ := message["payload"].(map[string]any)
 				if inner == nil {
-					fmt.Printf("[remote-terminal] session=%s event=invalid_dashboard_payload\\n", sessionID)
+					fmt.Printf("[remote-terminal] session=%s event=invalid_dashboard_payload\n", sessionID)
 					continue
 				}
 				input, ok := terminalInputText(inner)
 				if ok {
-					fmt.Printf("[remote-terminal] session=%s event=command_received type=%s bytes=%d\\n", sessionID, strVal(inner["type"]), len(input))
+					fmt.Printf("[remote-terminal] session=%s event=command_received type=%s bytes=%d\n", sessionID, strVal(inner["type"]), len(input))
 					n, writeErr := io.WriteString(stdin, input)
 					if writeErr != nil {
-						fmt.Printf("[remote-terminal] session=%s event=stdin_write_failed bytes_written=%d bytes_expected=%d err=%v\\n", sessionID, n, len(input), writeErr)
+						fmt.Printf("[remote-terminal] session=%s event=stdin_write_failed bytes_written=%d bytes_expected=%d err=%v\n", sessionID, n, len(input), writeErr)
 						_ = send(map[string]any{"type": "error", "session_id": sessionID, "message": "terminal command could not be delivered to shell"})
 						return
 					}
-					fmt.Printf("[remote-terminal] session=%s event=stdin_write_succeeded bytes=%d\\n", sessionID, n)
+					fmt.Printf("[remote-terminal] session=%s event=stdin_write_succeeded bytes=%d\n", sessionID, n)
 					continue
 				}
 				switch strVal(inner["type"]) {
 				case "resize":
 					if err := send(map[string]any{"type": "resize_ack", "session_id": sessionID, "rows": inner["rows"], "cols": inner["cols"]}); err != nil {
-						fmt.Printf("[remote-terminal] session=%s event=resize_ack_failed err=%v\\n", sessionID, err)
+						fmt.Printf("[remote-terminal] session=%s event=resize_ack_failed err=%v\n", sessionID, err)
 					}
 				case "close":
-					fmt.Printf("[remote-terminal] session=%s event=close_requested source=dashboard_message\\n", sessionID)
+					fmt.Printf("[remote-terminal] session=%s event=close_requested source=dashboard_message\n", sessionID)
 					_ = send(map[string]any{"type": "session_closed", "session_id": sessionID, "reason": "closed_by_operator"})
 					_ = stdin.Close()
 					if cmd.Process != nil {
@@ -262,7 +262,7 @@ func runTerminalSession(wsURL, sessionID, shellName, cwd, agentToken string) {
 				}
 			}
 			if msgType == "close" {
-				fmt.Printf("[remote-terminal] session=%s event=close_requested source=control\\n", sessionID)
+				fmt.Printf("[remote-terminal] session=%s event=close_requested source=control\n", sessionID)
 				_ = stdin.Close()
 				if cmd.Process != nil {
 					_ = cmd.Process.Kill()
@@ -279,8 +279,11 @@ func runTerminalSession(wsURL, sessionID, shellName, cwd, agentToken string) {
 	}
 	wg.Wait()
 	waitErr := cmd.Wait()
-	fmt.Printf("[remote-terminal] session=%s event=shell_exited pid=%d stdout_bytes=%d stderr_bytes=%d err=%v\\n", sessionID, cmd.Process.Pid, stdoutBytes.Load(), stderrBytes.Load(), waitErr)
-	fmt.Printf("[remote-terminal] session=%s event=session_ended stdout_bytes=%d stderr_bytes=%d\\n", sessionID, stdoutBytes.Load(), stderrBytes.Load())
+	// Close the portal-side session explicitly when the shell exits naturally.
+	// This prevents the relay from treating a completed shell as a reconnectable agent wait.
+	_ = send(map[string]any{"type": "session_closed", "session_id": sessionID, "reason": "shell_exited"})
+	fmt.Printf("[remote-terminal] session=%s event=shell_exited pid=%d stdout_bytes=%d stderr_bytes=%d err=%v\n", sessionID, cmd.Process.Pid, stdoutBytes.Load(), stderrBytes.Load(), waitErr)
+	fmt.Printf("[remote-terminal] session=%s event=session_ended stdout_bytes=%d stderr_bytes=%d\n", sessionID, stdoutBytes.Load(), stderrBytes.Load())
 }
 
 // terminalInputText accepts command envelopes from current and older portals.
