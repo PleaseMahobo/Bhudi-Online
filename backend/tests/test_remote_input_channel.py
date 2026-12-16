@@ -236,3 +236,77 @@ def test_agent_device_relationship_uses_canonical_device_foreign_key() -> None:
     assert "devices.id" in device_foreign_keys
     assert Device.agent.property.back_populates == "device"
     assert Agent.device.property.back_populates == "agent"
+
+
+
+def test_clipboard_relay_is_session_scoped_bounded_and_not_transcribed() -> None:
+    client = _build_client()
+    queued = client.post(
+        "/remote-access/desktop",
+        json={"agent_id": TEST_AGENT_ID, "session_mode": "control", "display_protocol": "native"},
+    )
+    assert queued.status_code == 201, queued.text
+    session_id = queued.json()["session_id"]
+    dashboard_token = queued.json()["dashboard_token"]
+
+    with client.websocket_connect(
+        f"/remote-access/sessions/{session_id}/dashboard?channel=dashboard&token={dashboard_token}"
+    ) as dashboard_ws:
+        assert dashboard_ws.receive_json()["type"] == "session_state"
+        with client.websocket_connect(
+            f"/remote-access/sessions/{session_id}/agent/{TEST_AGENT_ID}",
+            headers={"Authorization": f"Bearer {TEST_AGENT_TOKEN}"},
+        ) as agent_ws:
+            assert agent_ws.receive_json()["type"] == "session_attached"
+            dashboard_ws.receive_json()  # agent_connected
+            dashboard_ws.send_json({
+                "type": "clipboard_set",
+                "request_id": "clipboard-set-1",
+                "origin_id": "portal-test",
+                "data": "line one\nZażółć 世界",
+            })
+            forwarded = agent_ws.receive_json()
+            assert forwarded["type"] == "dashboard_message"
+            assert forwarded["payload"]["type"] == "clipboard_set"
+            assert forwarded["payload"]["request_id"] == "clipboard-set-1"
+            assert forwarded["payload"]["data"] == "line one\nZażółć 世界"
+
+            agent_ws.send_json({
+                "type": "clipboard_ack",
+                "session_id": session_id,
+                "request_id": "clipboard-set-1",
+                "status": "ok",
+                "op": "clipboard_set",
+            })
+            ack = dashboard_ws.receive_json()
+            assert ack["type"] == "clipboard_ack"
+            assert ack["request_id"] == "clipboard-set-1"
+            assert ack["status"] == "ok"
+
+            dashboard_ws.send_json({
+                "type": "clipboard_set",
+                "request_id": "clipboard-too-large",
+                "origin_id": "portal-test",
+                "data": "x" * 65537,
+            })
+            rejected = dashboard_ws.receive_json()
+            assert rejected["type"] == "clipboard_ack"
+            assert rejected["request_id"] == "clipboard-too-large"
+            assert rejected["status"] == "error"
+            assert "64 KiB" in rejected["message"]
+
+            agent_ws.send_json({
+                "type": "clipboard_data",
+                "session_id": session_id,
+                "request_id": "clipboard-read-1",
+                "status": "ok",
+                "format": "text",
+                "data": "private clipboard contents",
+            })
+            received = dashboard_ws.receive_json()
+            assert received["type"] == "clipboard_data"
+            assert received["data"] == "private clipboard contents"
+
+    state = remote_access.remote_session_manager.get_session(session_id)
+    assert state is not None
+    assert all("private clipboard contents" not in str(item) for item in state.transcript)
