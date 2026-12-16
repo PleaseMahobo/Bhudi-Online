@@ -175,7 +175,7 @@ export default function RemoteAccessConsole() {
   function onCanvasMouseMove(e: React.MouseEvent<HTMLCanvasElement>) { const now = Date.now(); if (now - lastMouseSentRef.current < 40) return; lastMouseSentRef.current = now; const { x, y } = canvasCoords(e); sendInput({ type: 'mousemove', x, y }); }
   function onCanvasWheel(e: React.WheelEvent<HTMLCanvasElement>) { e.preventDefault(); const { x, y } = canvasCoords(e); sendInput({ type: 'wheel', x, y, deltaY: e.deltaY }); }
   function onCanvasKeyDown(e: React.KeyboardEvent<HTMLCanvasElement>) { e.preventDefault(); if (e.repeat || pressedKeysRef.current.has(e.code)) return; const item = { key: e.key, code: e.code }; pressedKeysRef.current.set(e.code, item); if (!sendInput({ type: 'keydown', key: e.key, code: e.code, ctrlKey: e.ctrlKey, altKey: e.altKey, shiftKey: e.shiftKey, metaKey: e.metaKey })) pressedKeysRef.current.delete(e.code); }
-  function onCanvasKeyUp(e: React.KeyboardEvent<HTMLCanvasElement>) { e.preventDefault(); pressedKeysRef.current.delete(e.code); sendInput({ type: 'keyup', key: e.key, code: e.code, ctrlKey: e.ctrlKey, altKey: e.altKey, shiftKey: e.shiftKey, metaKey: e.metaKey }); }
+  function onCanvasKeyUp(e: React.KeyboardEvent<HTMLCanvasElement>) { e.preventDefault(); if (sendInput({ type: 'keyup', key: e.key, code: e.code, ctrlKey: e.ctrlKey, altKey: e.altKey, shiftKey: e.shiftKey, metaKey: e.metaKey })) pressedKeysRef.current.delete(e.code); }
 
   return (<div className="space-y-4">
     {mfaBlocked && <MfaRequiredPanel title="Remote access locked" />}
