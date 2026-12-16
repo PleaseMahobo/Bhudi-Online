@@ -18,7 +18,7 @@ permissions:
   contents: write
 
 env:
-  AGENT_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '2.2.15' }}
+  AGENT_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '2.2.16' }}
 
 jobs:
   build-windows:
@@ -44,7 +44,7 @@ jobs:
         shell: pwsh
         run: |
           $ver = "${{ env.AGENT_VERSION }}".TrimStart('agent-v')
-          if (-not $ver) { $ver = "2.2.15" }
+          if (-not $ver) { $ver = "2.2.16" }
           New-Item -ItemType Directory -Force dist | Out-Null
           $ld = "-s -w -X main.agentVersion=$ver"
           $env:CGO_ENABLED = "0"
@@ -187,7 +187,7 @@ jobs:
         run: |
           VER="${{ env.AGENT_VERSION }}"
           VER="${VER#agent-v}"
-          [ -n "$VER" ] || VER=2.2.15
+          [ -n "$VER" ] || VER=2.2.16
           go mod tidy
           go mod download
           go mod verify
@@ -221,7 +221,7 @@ jobs:
           tag_name: agent-native-latest
           name: Bhudi Native Agent (enterprise)
           body: |
-            ## Enterprise native agent **2.2.15**
+            ## Enterprise native agent **2.2.16**
 
             | File | Platform |
             |------|----------|
@@ -234,7 +234,7 @@ jobs:
 
             Never distribute the BASE executable directly. Only the authenticated Bhudi portal download produces a customer-bound installer.
 
-            After installation, `bhudi-agent.exe version` must print **2.2.15**.
+            After installation, `bhudi-agent.exe version` must print **2.2.16**.
           files: release/*
           make_latest: true
         env:
