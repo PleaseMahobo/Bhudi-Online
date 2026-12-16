@@ -1,22 +1,24 @@
-# Enterprise agent release: native binaries (Win/Linux/macOS) + Windows MSI + setup EXE
-# MSI toolchain: WiX 5 only (matches agent/msi/Product.wxs)
+# Enterprise agent release: native binaries (Win/Linux/macOS) + Windows MSI + generic installer base
 name: Release Native Agent
 
 on:
   workflow_dispatch:
-  # Publish on every main update so release publication cannot be skipped by
-  # path-filter evaluation. Version tags and manual dispatch remain supported.
   push:
-    branches:
-      - main
-    tags:
-      - 'agent-v*'
+    branches: [main]
+    tags: ['agent-v*']
+  pull_request:
+    paths:
+      - 'agent/native/**'
+      - 'agent/support-client/**'
+      - 'agent/cmd/bhudi-agent-setup/**'
+      - 'agent/msi/**'
+      - '.github/workflows/release-agent.yml'
 
 permissions:
   contents: write
 
 env:
-  AGENT_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '2.2.15' }}
+  AGENT_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '2.2.16' }}
 
 jobs:
   build-windows:
@@ -26,48 +28,67 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.22'
+          go-version: '1.25'
+
+      - name: Resolve, verify, and test native agent module
+        working-directory: agent/native
+        shell: pwsh
+        run: |
+          go mod tidy
+          go mod download
+          go mod verify
+          go test ./... -count=1
 
       - name: Build native Windows agent
         working-directory: agent/native
         shell: pwsh
         run: |
           $ver = "${{ env.AGENT_VERSION }}".TrimStart('agent-v')
-          if (-not $ver) { $ver = "2.2.15" }
+          if (-not $ver) { $ver = "2.2.16" }
           New-Item -ItemType Directory -Force dist | Out-Null
           $ld = "-s -w -X main.agentVersion=$ver"
           $env:CGO_ENABLED = "0"
           $env:GOOS = "windows"
           $env:GOARCH = "amd64"
-          go mod download
           go build -trimpath -ldflags $ld -o dist/bhudi-agent.exe .
           if (-not (Test-Path dist/bhudi-agent.exe)) { throw "bhudi-agent.exe build failed" }
           Copy-Item dist/bhudi-agent.exe dist/bhudi-agent-windows-amd64.exe -Force
 
-      - name: Build support client
+      - name: Resolve and build support client
         working-directory: agent/support-client
         shell: pwsh
         run: |
+          go mod tidy
+          go mod download
+          go mod verify
           $env:CGO_ENABLED = "0"
           $env:GOOS = "windows"
           $env:GOARCH = "amd64"
-          go mod download
           go build -trimpath -ldflags "-s -w -H=windowsgui" -o ../native/dist/bhudi-support.exe .
           if (-not (Test-Path ../native/dist/bhudi-support.exe)) { throw "bhudi-support.exe build failed" }
 
-      - name: Build customer installer base with bundled agent and support client
+      - name: Stage binaries and resolve installer module
         shell: pwsh
         run: |
           Copy-Item agent/native/dist/bhudi-agent.exe agent/cmd/bhudi-agent-setup/bhudi-agent.exe -Force
           Copy-Item agent/native/dist/bhudi-support.exe agent/cmd/bhudi-agent-setup/bhudi-support.exe -Force
           Push-Location agent/cmd/bhudi-agent-setup
-          $env:CGO_ENABLED = "0"
-          $env:GOOS = "windows"
-          $env:GOARCH = "amd64"
+          go mod tidy
           go mod download
-          go build -tags release -trimpath -ldflags "-s -w -H=windowsgui" -o ../../native/dist/BhudiAgent-Setup.exe .
+          go mod verify
+          go test -tags release ./... -run 'TestBundledAgentMatchesStagedBinary|TestBootstrapContract|TestReadBootstrapFrom' -count=1
           Pop-Location
-          if (-not (Test-Path agent/native/dist/BhudiAgent-Setup.exe)) { throw "BhudiAgent-Setup.exe build failed" }
+
+      - name: Build customer installer BASE (portal adds tenant bootstrap)
+        working-directory: agent/cmd/bhudi-agent-setup
+        shell: pwsh
+        env:
+          GOOS: windows
+          GOARCH: amd64
+          CGO_ENABLED: "0"
+        run: |
+          go build -tags release -trimpath -ldflags "-s -w -H=windowsgui" -o ../../native/dist/BhudiAgent-Setup-BASE.exe .
+          if (-not (Test-Path ../../native/dist/BhudiAgent-Setup-BASE.exe)) { throw "BhudiAgent-Setup-BASE.exe build failed" }
 
       - uses: actions/setup-dotnet@v4
         with:
@@ -103,7 +124,7 @@ jobs:
           [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:SIGN_CERT_BASE64))
           $files = @(
             "agent\native\dist\bhudi-agent.exe",
-            "agent\native\dist\BhudiAgent-Setup.exe",
+            "agent\native\dist\BhudiAgent-Setup-BASE.exe",
             "agent\native\dist\bhudi-agent-setup.msi",
             "agent\native\dist\bhudi-support.exe"
           )
@@ -113,14 +134,29 @@ jobs:
             }
           }
 
-      - name: Upload Windows artifacts
-        uses: actions/upload-artifact@v4
+      - name: Verify generic base artifact contract
+        shell: pwsh
+        run: |
+          $installer = "agent\native\dist\BhudiAgent-Setup-BASE.exe"
+          if (-not (Test-Path $installer)) { throw "Installer base missing" }
+          $bytes = [IO.File]::ReadAllBytes($installer)
+          $magic = [Text.Encoding]::ASCII.GetBytes("BHUDI_BOOTSTRAP_V1")
+          $offset = $bytes.Length - $magic.Length
+          if ($offset -ge 0) {
+            $suffix = [Convert]::ToBase64String($bytes[$offset..($bytes.Length - 1)])
+            if ($suffix -eq [Convert]::ToBase64String($magic)) {
+              throw "Generic base unexpectedly ends with an appended tenant bootstrap footer"
+            }
+          }
+          Get-FileHash $installer -Algorithm SHA256
+
+      - uses: actions/upload-artifact@v4
         with:
           name: windows-agent
           path: |
             agent/native/dist/bhudi-agent.exe
             agent/native/dist/bhudi-agent-windows-amd64.exe
-            agent/native/dist/BhudiAgent-Setup.exe
+            agent/native/dist/BhudiAgent-Setup-BASE.exe
             agent/native/dist/bhudi-agent-setup.msi
             agent/native/dist/bhudi-support.exe
 
@@ -145,15 +181,17 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.22'
-      - name: Build
+          go-version: '1.25'
+      - name: Resolve and build
         working-directory: agent/native
         run: |
           VER="${{ env.AGENT_VERSION }}"
           VER="${VER#agent-v}"
-          [ -n "$VER" ] || VER=2.2.15
-          mkdir -p dist
+          [ -n "$VER" ] || VER=2.2.16
+          go mod tidy
           go mod download
+          go mod verify
+          mkdir -p dist
           CGO_ENABLED=0 GOOS=${{ matrix.goos }} GOARCH=${{ matrix.goarch }} \
             go build -trimpath -ldflags="-s -w -X main.agentVersion=$VER" \
             -o dist/${{ matrix.out }} .
@@ -163,6 +201,7 @@ jobs:
           path: agent/native/dist/${{ matrix.out }}
 
   publish:
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/agent-v')
     needs: [build-windows, build-unix]
     runs-on: ubuntu-latest
     steps:
@@ -174,40 +213,37 @@ jobs:
           mkdir -p release
           find artifacts -type f -exec cp -v {} release/ \;
           ls -la release
-      - name: Publish GitHub Release
+          test -s release/BhudiAgent-Setup-BASE.exe
+          test ! -e release/BhudiAgent-Setup.exe
+      - name: Publish generic base and native assets
         uses: softprops/action-gh-release@v2
         with:
           tag_name: agent-native-latest
           name: Bhudi Native Agent (enterprise)
           body: |
-            ## Enterprise native agent **2.2.15**
+            ## Enterprise native agent **2.2.16**
 
             | File | Platform |
             |------|----------|
-            | `BhudiAgent-Setup.exe` | Windows customer installer (portal injects enrollment) |
-            | `bhudi-agent-setup.msi` | Windows MSI — Intune/GPO (`SERVERURL=` + optional `ENROLLMENTTOKEN=`) |
+            | `BhudiAgent-Setup-BASE.exe` | Generic Windows base only; authenticated portal appends tenant bootstrap |
+            | `bhudi-agent-setup.msi` | Generic Windows MSI; not offered as a customer-bound download |
             | `bhudi-agent.exe` | Windows x64 binary |
             | `bhudi-support.exe` | Windows tray / tickets |
             | `bhudi-agent-linux-*` | Linux |
             | `bhudi-agent-darwin-*` | macOS |
 
-            Remote desktop: adaptive JPEG FPS, write deadlines, backpressure recovery.
+            Never distribute the BASE executable directly. Only the authenticated Bhudi portal download produces a customer-bound installer.
 
-            ### Silent MSI
-            ```bat
-            msiexec /i bhudi-agent-setup.msi /qn /norestart SERVERURL=https://bhudi-online-production.up.railway.app
-            ```
-
-            ### EXE upgrade
-            ```bat
-            bhudi-agent.exe upgrade -server https://bhudi-online-production.up.railway.app
-            ```
-
-            ### Customer EXE
-            Download from the Bhudi portal — token is injected automatically.
-
-            After install: `bhudi-agent.exe version` must print **2.2.15**.
+            After installation, `bhudi-agent.exe version` must print **2.2.16**.
           files: release/*
           make_latest: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Remove legacy generic customer-installer asset
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view agent-native-latest --json assets --jq '.assets[].name' | grep -Fxq 'BhudiAgent-Setup.exe'; then
+            gh release delete-asset agent-native-latest BhudiAgent-Setup.exe --yes
+          fi
