@@ -183,11 +183,11 @@ func runTerminalSession(wsURL, sessionID, shellName, cwd, agentToken string) {
 				if inner == nil {
 					continue
 				}
+				if input, ok := terminalInputText(inner); ok {
+					_, _ = io.WriteString(stdin, input)
+					continue
+				}
 				switch strVal(inner["type"]) {
-				case "input":
-					_, _ = io.WriteString(stdin, strVal(inner["data"]))
-				case "command":
-					_, _ = io.WriteString(stdin, strVal(inner["command"])+"\n")
 				case "resize":
 					_ = writeJSON(conn, map[string]any{
 						"type":       "resize_ack",
@@ -223,6 +223,20 @@ func runTerminalSession(wsURL, sessionID, shellName, cwd, agentToken string) {
 	_ = cmd.Wait()
 	wg.Wait()
 	fmt.Println("[remote-terminal] session ended", sessionID)
+}
+
+// terminalInputText accepts command envelopes from current and older portals.
+func terminalInputText(message map[string]any) (string, bool) {
+	switch strVal(message["type"]) {
+	case "input":
+		return strVal(message["data"]), true
+	case "command":
+		return strVal(message["command"]) + "\n", true
+	case "terminal_input":
+		return strVal(message["data"]), true
+	default:
+		return "", false
+	}
 }
 
 func resolveShell(name string) string {

@@ -135,16 +135,23 @@ def test_terminal_session_relays_dashboard_input_and_agent_output(monkeypatch) -
             connected = dashboard_ws.receive_json()
             assert connected["type"] == "agent_connected"
 
-            dashboard_ws.send_json({"type": "input", "data": "whoami\n"})
+            # Verify the legacy portal payload is normalized for the native agent.
+            dashboard_ws.send_json({"type": "terminal_input", "data": "whoami\n"})
             agent_message = agent_ws.receive_json()
             assert agent_message["type"] == "dashboard_message"
-            assert agent_message["payload"]["type"] == "input"
-            assert agent_message["payload"]["data"] == "whoami\n"
+            assert agent_message["payload"]["type"] == "command"
+            assert agent_message["payload"]["command"] == "whoami"
 
-            agent_ws.send_json({"type": "output", "session_id": session_id, "data": "bhudi\\operator"})
+            # Verify the current command envelope also reaches the agent.
+            dashboard_ws.send_json({"type": "command", "command": "hostname"})
+            agent_command = agent_ws.receive_json()
+            assert agent_command["type"] == "dashboard_message"
+            assert agent_command["payload"]["type"] == "command"
+            assert agent_command["payload"]["command"] == "hostname"
+            agent_ws.send_json({"type": "output", "session_id": session_id, "stream": "stdout", "data": "bhudi-operator"})
             output = dashboard_ws.receive_json()
             assert output["type"] == "output"
-            assert output["data"] == "bhudi\\operator"
+            assert output["data"] == "bhudi-operator"
 
     session_response = client.get(f"/remote-access/sessions/{session_id}")
     assert session_response.status_code == 200
