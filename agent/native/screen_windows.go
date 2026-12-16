@@ -55,6 +55,7 @@ const (
 	mouseEventFWheel      = 0x0800
 
 	keyeventfKeyup = 0x0002
+	keyeventfExtendedKey = 0x0001
 )
 
 type bitmapInfoHeader struct {
@@ -443,18 +444,17 @@ func applyDesktopInputAbsolute(ev map[string]any) {
 			delta = -120
 		}
 		procMouseEvent.Call(mouseEventFWheel, 0, 0, uintptr(uint32(delta)), 0)
-	case "keydown", "keypress", "keyboard":
-		vk := virtualKey(key)
-		if vk != 0 {
-			procKeybdEvent.Call(uintptr(vk), 0, 0, 0)
-			if t == "keypress" {
-				procKeybdEvent.Call(uintptr(vk), 0, keyeventfKeyup, 0)
-			}
+	case "keydown", "keypress", "keyboard", "keyup":
+		vk, extended := keyboardVirtualKey(strVal(ev["code"]), key)
+		if vk == 0 {
+			vk = virtualKey(key)
 		}
-	case "keyup":
-		vk := virtualKey(key)
 		if vk != 0 {
-			procKeybdEvent.Call(uintptr(vk), 0, keyeventfKeyup, 0)
+			flags := uintptr(0)
+			if extended { flags |= keyeventfExtendedKey }
+			if t == "keyup" { flags |= keyeventfKeyup }
+			procKeybdEvent.Call(uintptr(vk), 0, flags, 0)
+			if t == "keypress" { procKeybdEvent.Call(uintptr(vk), 0, flags|keyeventfKeyup, 0) }
 		}
 	}
 }

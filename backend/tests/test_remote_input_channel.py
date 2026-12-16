@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import uuid
+from collections import deque
 from datetime import datetime, timezone
 
 from fastapi import FastAPI
@@ -153,6 +154,8 @@ def test_authenticated_input_channel_is_separate_and_timestamped() -> None:
         ) as agent_ws:
             agent_ws.receive_json()
             dashboard_ws.receive_json()
+            agent_ws.send_json({"type": "desktop_ready", "capabilities": ["keyboard_physical_v1", "clipboard_text_v1"]})
+            dashboard_ws.receive_json()
 
             # The input channel must authenticate with its scoped session token,
             # not depend on the portal's access_token cookie being present on the
@@ -207,6 +210,16 @@ def test_authenticated_input_channel_is_separate_and_timestamped() -> None:
                     assert ack["event_id"] == "input-test-1"
                     assert ack["windows_input_at_ms"] == 1011
 
+                    input_agent_ws.send_json({
+                        "type": "input_error",
+                        "session_id": session_id,
+                        "event_id": "input-test-2",
+                        "message": "unsupported key",
+                    })
+                    failure = input_dashboard_ws.receive_json()
+                    assert failure["type"] == "input_error"
+                    assert failure["event_id"] == "input-test-2"
+
 
 def test_input_channel_rejects_invalid_session_credential() -> None:
     client = _build_client()
@@ -236,3 +249,140 @@ def test_agent_device_relationship_uses_canonical_device_foreign_key() -> None:
     assert "devices.id" in device_foreign_keys
     assert Device.agent.property.back_populates == "device"
     assert Agent.device.property.back_populates == "agent"
+
+
+
+def test_clipboard_relay_is_session_scoped_bounded_and_not_transcribed() -> None:
+    client = _build_client()
+    queued = client.post(
+        "/remote-access/desktop",
+        json={"agent_id": TEST_AGENT_ID, "session_mode": "control", "display_protocol": "native"},
+    )
+    assert queued.status_code == 201, queued.text
+    session_id = queued.json()["session_id"]
+    dashboard_token = queued.json()["dashboard_token"]
+
+    with client.websocket_connect(
+        f"/remote-access/sessions/{session_id}/dashboard?channel=dashboard&token={dashboard_token}"
+    ) as dashboard_ws:
+        assert dashboard_ws.receive_json()["type"] == "session_state"
+        with client.websocket_connect(
+            f"/remote-access/sessions/{session_id}/agent/{TEST_AGENT_ID}",
+            headers={"Authorization": f"Bearer {TEST_AGENT_TOKEN}"},
+        ) as agent_ws:
+            assert agent_ws.receive_json()["type"] == "session_attached"
+            dashboard_ws.receive_json()  # agent_connected
+            agent_ws.send_json({"type": "desktop_ready", "capabilities": ["keyboard_physical_v1", "clipboard_text_v1"]})
+            dashboard_ws.receive_json()  # desktop_ready
+            dashboard_ws.send_json({
+                "type": "clipboard_set",
+                "request_id": "clipboard-before-opt-in",
+                "origin_id": "portal-test",
+                "data": "must not be relayed",
+            })
+            denied = dashboard_ws.receive_json()
+            assert denied["type"] == "clipboard_ack"
+            assert denied["status"] == "error"
+            assert "not enabled" in denied["message"]
+            dashboard_ws.send_json({"type": "clipboard_enable", "enabled": True})
+            permission = dashboard_ws.receive_json()
+            assert permission["type"] == "clipboard_permission"
+            assert permission["enabled"] is True
+            dashboard_ws.send_json({
+                "type": "clipboard_set",
+                "request_id": "clipboard-set-1",
+                "origin_id": "portal-test",
+                "data": "line one\nZażółć 世界",
+            })
+            forwarded = agent_ws.receive_json()
+            assert forwarded["type"] == "dashboard_message"
+            assert forwarded["payload"]["type"] == "clipboard_set"
+            assert forwarded["payload"]["request_id"] == "clipboard-set-1"
+            assert forwarded["payload"]["data"] == "line one\nZażółć 世界"
+
+            agent_ws.send_json({
+                "type": "clipboard_ack",
+                "session_id": session_id,
+                "request_id": "clipboard-set-1",
+                "status": "ok",
+                "op": "clipboard_set",
+            })
+            ack = dashboard_ws.receive_json()
+            assert ack["type"] == "clipboard_ack"
+            assert ack["request_id"] == "clipboard-set-1"
+            assert ack["status"] == "ok"
+
+            dashboard_ws.send_json({
+                "type": "clipboard_set",
+                "request_id": "clipboard-set-1",
+                "origin_id": "portal-test",
+                "data": "duplicate must not be relayed",
+            })
+            duplicate = dashboard_ws.receive_json()
+            assert duplicate["type"] == "clipboard_ack"
+            assert duplicate["status"] == "error"
+            assert "Duplicate" in duplicate["message"]
+
+            dashboard_ws.send_json({
+                "type": "clipboard_set",
+                "request_id": "clipboard-too-large",
+                "origin_id": "portal-test",
+                "data": "x" * 65537,
+            })
+            rejected = dashboard_ws.receive_json()
+            assert rejected["type"] == "clipboard_ack"
+            assert rejected["request_id"] == "clipboard-too-large"
+            assert rejected["status"] == "error"
+            assert "64 KiB" in rejected["message"]
+
+            dashboard_ws.send_json({
+                "type": "clipboard_get",
+                "request_id": "clipboard-read-1",
+                "origin_id": "portal-test",
+            })
+            read_request = agent_ws.receive_json()
+            assert read_request["type"] == "dashboard_message"
+            assert read_request["payload"]["type"] == "clipboard_get"
+            agent_ws.send_json({
+                "type": "clipboard_data",
+                "session_id": session_id,
+                "request_id": "clipboard-read-1",
+                "status": "ok",
+                "format": "text",
+                "data": "private clipboard contents",
+            })
+            received = dashboard_ws.receive_json()
+            assert received["type"] == "clipboard_data"
+            assert received["data"] == "private clipboard contents"
+
+    state = remote_access.remote_session_manager.get_session(session_id)
+    assert state is not None
+    assert all("private clipboard contents" not in str(item) for item in state.transcript)
+
+
+
+def test_disconnected_input_channel_returns_error_instead_of_queueing_keys() -> None:
+    client = _build_client()
+    queued = client.post(
+        "/remote-access/desktop",
+        json={"agent_id": TEST_AGENT_ID, "session_mode": "control", "display_protocol": "native"},
+    )
+    session_id = queued.json()["session_id"]
+    dashboard_token = queued.json()["dashboard_token"]
+    state = remote_access.remote_session_manager.get_session(session_id)
+    assert state is not None
+
+    with client.websocket_connect(
+        f"/remote-access/sessions/{session_id}/dashboard?channel=input&token={dashboard_token}"
+    ) as input_dashboard_ws:
+        assert input_dashboard_ws.receive_json()["type"] == "input_channel_ready"
+        input_dashboard_ws.send_json({
+            "type": "keydown",
+            "event_id": "lost-keydown-1",
+            "key": "Control",
+            "code": "ControlLeft",
+        })
+        failure = input_dashboard_ws.receive_json()
+        assert failure["type"] == "input_error"
+        assert failure["event_id"] == "lost-keydown-1"
+        assert state.pending_input_messages == deque()
