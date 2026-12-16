@@ -64,7 +64,7 @@ export default function RemoteAccessConsole() {
     inputSeqRef.current += 1;
     const browserSentAtMs = Date.now();
     const message = { ...payload, event_id: eventId, browser_sent_at_ms: browserSentAtMs };
-    if (desktopEvent) pendingInputsRef.current.set(eventId, { browserSentAtMs, ackAtMs: 0 });
+    if (desktopEvent) { pendingInputsRef.current.set(eventId, { browserSentAtMs, ackAtMs: 0 }); window.setTimeout(() => { if (pendingInputsRef.current.has(eventId)) { pendingInputsRef.current.delete(eventId); setError('No acknowledgement received for input event ' + eventId + '. Check the remote control channel.'); } }, 8000); }
     try { ws.send(JSON.stringify(message)); return true; }
     catch { pendingInputsRef.current.delete(eventId); setError('Input send failed; event was not delivered.'); return false; }
   }
@@ -90,7 +90,7 @@ export default function RemoteAccessConsole() {
     if (!ws || ws.readyState !== WebSocket.OPEN) { setClipboardStatus('Not sent: remote session is disconnected.'); return; }
     const requestId = 'clip-' + Date.now() + '-' + Math.random().toString(36).slice(2, 10);
     clipboardRequestsRef.current.set(requestId, type);
-    try { ws.send(JSON.stringify({ type, request_id: requestId, origin_id: clipboardOriginRef.current, ...(type === 'clipboard_set' ? { data: data ?? '' } : {}) })); setClipboardStatus(type === 'clipboard_set' ? 'Sending text to remote clipboard…' : 'Requesting remote clipboard…'); }
+    try { ws.send(JSON.stringify({ type, request_id: requestId, origin_id: clipboardOriginRef.current, ...(type === 'clipboard_set' ? { data: data ?? '' } : {}) })); setClipboardStatus(type === 'clipboard_set' ? 'Sending text to remote clipboard…' : 'Requesting remote clipboard…'); window.setTimeout(() => { if (clipboardRequestsRef.current.has(requestId)) { clipboardRequestsRef.current.delete(requestId); setClipboardStatus('No clipboard acknowledgement received. The remote operation may not have completed.'); } }, 10000); }
     catch { clipboardRequestsRef.current.delete(requestId); setClipboardStatus('Clipboard request failed to send.'); }
   }
   async function sendLocalClipboard() {
