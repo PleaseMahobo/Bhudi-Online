@@ -9,9 +9,9 @@ func TestTerminalInputText(t *testing.T) {
 		want string
 		ok bool
 	}{
-		{name: "interactive input", message: map[string]any{"type": "input", "data": "whoami\\n"}, want: "whoami\\n", ok: true},
-		{name: "command", message: map[string]any{"type": "command", "command": "hostname"}, want: "hostname\\n", ok: true},
-		{name: "legacy terminal input", message: map[string]any{"type": "terminal_input", "data": "ipconfig\\n"}, want: "ipconfig\\n", ok: true},
+		{name: "interactive input", message: map[string]any{"type": "input", "data": "whoami\n"}, want: "whoami\n", ok: true},
+		{name: "command", message: map[string]any{"type": "command", "command": "hostname"}, want: "hostname\n", ok: true},
+		{name: "legacy terminal input", message: map[string]any{"type": "terminal_input", "data": "ipconfig\n"}, want: "ipconfig\n", ok: true},
 		{name: "unrelated event", message: map[string]any{"type": "resize"}, want: "", ok: false},
 	}
 	for _, tt := range tests {
