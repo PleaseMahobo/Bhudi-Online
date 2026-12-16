@@ -309,6 +309,17 @@ class RemoteSessionManager:
             return
 
         if message_type in _INPUT_EVENT_TYPES:
+            event_id = str(message.get("event_id") or "")
+            if state.session_type != "desktop" or state.status == "closed" or not event_id or len(event_id) > 128:
+                for websocket in list(state.dashboard_input_connections):
+                    try:
+                        await websocket.send_json({
+                            "type": "input_error", "event_id": event_id,
+                            "message": "Input event rejected: invalid session, closed session, or missing event identifier.",
+                        })
+                    except Exception:
+                        pass
+                return
             enriched = dict(message)
             enriched["backend_received_at_ms"] = _now_ms()
             envelope = {"type": "input", "payload": enriched}
@@ -352,6 +363,18 @@ class RemoteSessionManager:
             return
 
         event_type = str(message.get("type") or "")
+        if event_type == "clipboard_data":
+            clipboard_value = message.get("data")
+            if state.session_type != "desktop" or not isinstance(clipboard_value, str) or len(clipboard_value.encode("utf-8")) > 65536:
+                message = {
+                    "type": "clipboard_ack",
+                    "session_id": state.session_id,
+                    "request_id": str(message.get("request_id") or ""),
+                    "op": "clipboard_get",
+                    "status": "error",
+                    "message": "Remote clipboard response was invalid or exceeded 64 KiB.",
+                }
+                event_type = "clipboard_ack"
         # Never buffer full JPEG frames (or high-rate acks) in the transcript —
         # that was a major source of lag and memory growth during remote desktop.
         if event_type not in _NON_TRANSCRIPT_TYPES and not event_type.startswith("input_"):
