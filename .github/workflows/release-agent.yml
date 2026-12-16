@@ -6,6 +6,13 @@ on:
   push:
     branches: [main]
     tags: ['agent-v*']
+  pull_request:
+    paths:
+      - 'agent/native/**'
+      - 'agent/support-client/**'
+      - 'agent/cmd/bhudi-agent-setup/**'
+      - 'agent/msi/**'
+      - '.github/workflows/release-agent.yml'
 
 permissions:
   contents: write
@@ -188,6 +195,7 @@ jobs:
           path: agent/native/dist/${{ matrix.out }}
 
   publish:
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/agent-v')
     needs: [build-windows, build-unix]
     runs-on: ubuntu-latest
     steps:
