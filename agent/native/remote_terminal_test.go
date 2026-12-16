@@ -1,6 +1,15 @@
 package main
 
-import "testing"
+import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/gorilla/websocket"
+)
 
 func TestTerminalInputText(t *testing.T) {
 	tests := []struct {
@@ -21,5 +30,54 @@ func TestTerminalInputText(t *testing.T) {
 				t.Fatalf("terminalInputText() = (%q, %v), want (%q, %v)", got, ok, tt.want, tt.ok)
 			}
 		})
+	}
+}
+
+func TestTerminalSocketWriterSerializesConcurrentOutput(t *testing.T) {
+	const writes = 64
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	received := make(chan error, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			received <- err
+			return
+		}
+		defer conn.Close()
+		for i := 0; i < writes; i++ {
+			if _, _, err := conn.ReadMessage(); err != nil {
+				received <- err
+				return
+			}
+		}
+		received <- nil
+	}))
+	defer server.Close()
+
+	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	writer := &terminalSocketWriter{conn: conn}
+
+	var wg sync.WaitGroup
+	errs := make(chan error, writes)
+	for i := 0; i < writes; i++ {
+		wg.Add(1)
+		go func(n int) {
+			defer wg.Done()
+			errs <- writer.writeJSON(map[string]any{"type": "output", "data": fmt.Sprint(n)})
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("concurrent terminal write failed: %v", err)
+		}
+	}
+	if err := <-received; err != nil {
+		t.Fatalf("server could not read all serialized output messages: %v", err)
 	}
 }
