@@ -134,6 +134,12 @@ func handleClipboardMessage(sessionID string, envelope map[string]any) map[strin
 		}
 	}
 
+	if requestID == "" {
+		return map[string]any{"type": "clipboard_ack", "session_id": sessionID, "request_id": "", "status": "error", "message": "clipboard request_id is required"}
+	}
+	if msgType == "clipboard_set" && len([]byte(data)) > 65536 {
+		return map[string]any{"type": "clipboard_ack", "session_id": sessionID, "request_id": requestID, "status": "error", "message": "clipboard text exceeds 64 KiB", "op": "clipboard_set"}
+	}
 	switch strings.ToLower(msgType) {
 	case "clipboard_set":
 		err := setClipboardText(data)
@@ -155,6 +161,9 @@ func handleClipboardMessage(sessionID string, envelope map[string]any) map[strin
 				"type": "clipboard_ack", "session_id": sessionID, "request_id": requestID,
 				"status": "error", "message": err.Error(), "op": "clipboard_get",
 			}
+		}
+		if len([]byte(text)) > 65536 {
+			return map[string]any{"type": "clipboard_ack", "session_id": sessionID, "request_id": requestID, "status": "error", "message": "remote clipboard text exceeds 64 KiB", "op": "clipboard_get"}
 		}
 		return map[string]any{
 			"type": "clipboard_data", "session_id": sessionID, "request_id": requestID,
