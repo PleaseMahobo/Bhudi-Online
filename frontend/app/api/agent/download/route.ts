@@ -109,7 +109,7 @@ async function customerInstaller(req: NextRequest): Promise<NextResponse> {
       'Cache-Control': 'private, no-store, no-cache, max-age=0, must-revalidate',
       Pragma: 'no-cache',
       'X-Bhudi-Installer': 'customer-multi-use',
-      'X-Bhudi-Agent-Version': '2.2.15',
+      'X-Bhudi-Agent-Version': '2.2.16',
     },
   });
 }
