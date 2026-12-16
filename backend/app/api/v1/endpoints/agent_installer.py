@@ -75,7 +75,7 @@ def installer_info(
         raise HTTPException(status_code=403, detail="No tenant context")
     EntitlementService(db).require_download_allowed(tenant_id, user=user)
     return {
-        "version": os.getenv("BHUDI_AGENT_VERSION", "2.2.15"),
+        "version": os.getenv("BHUDI_AGENT_VERSION", "2.2.16"),
         "release_tag": "agent-native-latest",
         "server_url": _server_url(),
         "downloads": {
@@ -138,7 +138,7 @@ def download_installer(
                 "Cache-Control": "private, no-store, no-cache, max-age=0, must-revalidate",
                 "Pragma": "no-cache",
                 "X-Bhudi-Installer": "customer-multi-use",
-                "X-Bhudi-Agent-Version": os.getenv("BHUDI_AGENT_VERSION", "2.2.15"),
+                "X-Bhudi-Agent-Version": os.getenv("BHUDI_AGENT_VERSION", "2.2.16"),
             },
         )
 
