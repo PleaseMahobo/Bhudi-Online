@@ -265,7 +265,7 @@ class RemoteSessionManager:
         # Clipboard permission is explicit and scoped to this live desktop session.
         if message_type == "clipboard_enable":
             enabled = message.get("enabled") is True
-            if state.session_type != "desktop" or state.status == "closed":
+            if state.session_type != "desktop" or state.status == "closed" or "clipboard_text_v1" not in state.metadata.get("agent_capabilities", []):
                 enabled = False
             state.clipboard_enabled = enabled
             for websocket in list(state.dashboard_connections):
@@ -288,8 +288,8 @@ class RemoteSessionManager:
             valid_text = isinstance(text_value, str)
             size = len(text_value.encode("utf-8")) if valid_text else 0
             error = None
-            if state.session_type != "desktop" or state.status == "closed" or not state.clipboard_enabled:
-                error = "Clipboard sync is not enabled for this active desktop session."
+            if state.session_type != "desktop" or state.status == "closed" or not state.clipboard_enabled or "clipboard_text_v1" not in state.metadata.get("agent_capabilities", []):
+                error = "Clipboard sync is not enabled or the agent does not support this protocol."
             elif not request_id or len(request_id) > 128:
                 error = "Clipboard request identifier is invalid."
             elif message_type == "clipboard_set" and (not valid_text or size > 65536):
@@ -344,7 +344,7 @@ class RemoteSessionManager:
 
         if message_type in _INPUT_EVENT_TYPES:
             event_id = str(message.get("event_id") or "")
-            if state.session_type != "desktop" or state.status == "closed" or not event_id or len(event_id) > 128:
+            if state.session_type != "desktop" or state.status == "closed" or not event_id or len(event_id) > 128 or (message_type in {"keydown", "keyup", "keypress", "keyboard"} and "keyboard_physical_v1" not in state.metadata.get("agent_capabilities", [])):
                 for websocket in list(state.dashboard_input_connections):
                     try:
                         await websocket.send_json({
@@ -427,6 +427,10 @@ class RemoteSessionManager:
 
         if event_type in {"ready", "desktop_ready"}:
             state.status = "active"
+        if event_type == "desktop_ready":
+            capabilities = message.get("capabilities")
+            if isinstance(capabilities, list):
+                state.metadata["agent_capabilities"] = [value for value in capabilities if isinstance(value, str)][:32]
         elif event_type == "session_closed":
             state.status = "closed"
         if event_type == "input_ack":
