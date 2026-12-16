@@ -81,6 +81,7 @@ func runTerminalSession(wsURL, sessionID, shellName, cwd, agentToken string) {
 		return
 	}
 	defer conn.Close()
+	writer := &terminalSocketWriter{conn: conn}
 
 	_ = conn.SetReadDeadline(time.Now().Add(30 * time.Second))
 	_, msg, err := conn.ReadMessage()
@@ -123,11 +124,11 @@ func runTerminalSession(wsURL, sessionID, shellName, cwd, agentToken string) {
 	}
 	if err := cmd.Start(); err != nil {
 		fmt.Println("[remote-terminal] start shell:", err)
-		_ = writeJSON(conn, map[string]any{"type": "error", "session_id": sessionID, "message": err.Error()})
+		_ = writer.writeJSON( map[string]any{"type": "error", "session_id": sessionID, "message": err.Error()})
 		return
 	}
 
-	_ = writeJSON(conn, map[string]any{
+	_ = writer.writeJSON( map[string]any{
 		"type":       "terminal_ready",
 		"session_id": sessionID,
 		"shell":      shellPath,
@@ -147,7 +148,7 @@ func runTerminalSession(wsURL, sessionID, shellName, cwd, agentToken string) {
 		for {
 			n, err := br.Read(buf)
 			if n > 0 {
-				_ = writeJSON(conn, map[string]any{
+				_ = writer.writeJSON( map[string]any{
 					"type":       "output",
 					"session_id": sessionID,
 					"stream":     stream,
@@ -189,14 +190,14 @@ func runTerminalSession(wsURL, sessionID, shellName, cwd, agentToken string) {
 				}
 				switch strVal(inner["type"]) {
 				case "resize":
-					_ = writeJSON(conn, map[string]any{
+					_ = writer.writeJSON( map[string]any{
 						"type":       "resize_ack",
 						"session_id": sessionID,
 						"rows":       inner["rows"],
 						"cols":       inner["cols"],
 					})
 				case "close":
-					_ = writeJSON(conn, map[string]any{
+					_ = writer.writeJSON( map[string]any{
 						"type":       "session_closed",
 						"session_id": sessionID,
 						"reason":     "closed_by_operator",
@@ -266,13 +267,27 @@ func resolveShell(name string) string {
 	}
 }
 
-func writeJSON(conn *websocket.Conn, v any) error {
+// terminalSocketWriter serializes all writes to a Gorilla WebSocket connection.
+// stdout and stderr are pumped concurrently, while the session reader can also
+// emit acknowledgements; Gorilla requires data writes to be serialized.
+type terminalSocketWriter struct {
+	conn *websocket.Conn
+	mu   sync.Mutex
+}
+
+func (w *terminalSocketWriter) writeJSON(v any) error {
 	b, err := json.Marshal(v)
 	if err != nil {
 		return err
 	}
-	_ = conn.SetWriteDeadline(time.Now().Add(15 * time.Second))
-	return conn.WriteMessage(websocket.TextMessage, b)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	_ = w.conn.SetWriteDeadline(time.Now().Add(15 * time.Second))
+	return w.conn.WriteMessage(websocket.TextMessage, b)
+}
+
+func writeJSON(conn *websocket.Conn, v any) error {
+	return (&terminalSocketWriter{conn: conn}).writeJSON(v)
 }
 
 func strVal(v any) string {
