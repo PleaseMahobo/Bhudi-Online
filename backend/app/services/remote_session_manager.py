@@ -263,7 +263,15 @@ class RemoteSessionManager:
             await state.agent_input_connection.send_json(envelope)
             return
 
-        # Older portal builds sent terminal_input/data. Normalize that\n        # legacy shape to the command envelope consumed by native agents.\n        if state.session_type == "terminal" and message.get("type") == "terminal_input":\n            message = {\n                **message,\n                "type": "command",\n                "command": str(message.get("data") or "").rstrip("\\r\\n"),\n            }\n\n        envelope = {"type": "dashboard_message", "payload": message}
+        # Older portal builds sent terminal_input/data. Normalize that
+        # legacy shape to the command envelope consumed by native agents.
+        if state.session_type == "terminal" and message.get("type") == "terminal_input":
+            message = {
+                **message,
+                "type": "command",
+                "command": str(message.get("data") or "").rstrip("\r\n"),
+            }
+        envelope = {"type": "dashboard_message", "payload": message}
         if message.get("type") == "close":
             state.status = "closed"
 
