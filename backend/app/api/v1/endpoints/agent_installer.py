@@ -48,6 +48,8 @@ def _server_url() -> str:
 def _customer_package(base: bytes, *, server_url: str, token: str, tenant_id: str) -> bytes:
     if len(base) < 1024 or base.endswith(_MAGIC):
         raise ValueError("release installer base failed validation")
+    if not server_url.strip() or not token.strip() or not tenant_id.strip():
+        raise ValueError("customer bootstrap is missing server URL, enrollment token, or tenant ID")
     payload = json.dumps(
         {
             "server_url": server_url,
