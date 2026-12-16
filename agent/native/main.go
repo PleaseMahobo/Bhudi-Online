@@ -8,8 +8,8 @@ import (
 	"strings"
 )
 
-// Set at link time: -ldflags "-X main.agentVersion=2.2.15"
-var agentVersion = "2.2.15"
+// Set at link time: -ldflags "-X main.agentVersion=2.2.16"
+var agentVersion = "2.2.16"
 
 func main() {
 	if len(os.Args) < 2 {
