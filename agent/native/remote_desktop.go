@@ -229,6 +229,9 @@ func runDesktopSession(wsURL, sessionID, sessionMode, displayProtocol string, mo
 		go runDesktopInputChannel(inputWSURL(wsURL, inputToken), sessionID, inputToken, agentToken, nativeW, nativeH, ox, oy, inputTiming, closeStop)
 	}
 
+	// Gorilla WebSocket permits one concurrent writer; clipboard acknowledgements and frames share this lock.
+	var writeMu sync.Mutex
+
 	// Ping ticker keeps the link alive through proxies.
 	go func() {
 		t := time.NewTicker(20 * time.Second)
@@ -268,7 +271,11 @@ func runDesktopSession(wsURL, sessionID, sessionMode, displayProtocol string, mo
 			}
 			// Clipboard may also arrive on the main desktop socket (portal flexibility).
 			if reply := handleClipboardMessage(sessionID, message); reply != nil {
+				writeMu.Lock()
+				_ = conn.SetWriteDeadline(time.Now().Add(3 * time.Second))
 				_ = writeJSON(conn, reply)
+				_ = conn.SetWriteDeadline(time.Time{})
+				writeMu.Unlock()
 				continue
 			}
 			if msgType == "close" {
@@ -278,7 +285,6 @@ func runDesktopSession(wsURL, sessionID, sessionMode, displayProtocol string, mo
 	}()
 
 	var writeBusy atomic.Bool
-	var writeMu sync.Mutex
 
 	interval := desktopFrameInterval
 	ticker := time.NewTicker(interval)
