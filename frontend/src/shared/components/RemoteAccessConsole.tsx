@@ -10,7 +10,7 @@ import { useMfaGate } from '@/shared/hooks/useMfaGate';
 type Device = { id: string; device_id?: string; agent_id?: string; hostname?: string; name?: string; status?: string; agent_version?: string };
 type MonitorInfo = { index: number; name: string; width: number; height: number; primary?: boolean };
 const API_BASE = '';
-const MIN_REMOTE_DESKTOP_AGENT_VERSION = '2.2.12';
+const MIN_REMOTE_DESKTOP_AGENT_VERSION = '2.2.15';
 const MAX_PENDING_INPUTS = 256;
 
 function parseVersion(value?: string): number[] | null {
@@ -43,6 +43,7 @@ export default function RemoteAccessConsole() {
   const frameBusyRef = useRef(false); const latestFrameRef = useRef(0); const lastMouseSentRef = useRef(0);
   const pressedKeysRef = useRef(new Map<string, { key: string; code: string }>());
   const [clipboardEnabled, setClipboardEnabled] = useState(false);
+  const [desktopCapabilities, setDesktopCapabilities] = useState<string[]>([]);
   const [clipboardStatus, setClipboardStatus] = useState('Clipboard sync is off');
   const [remoteClipboardText, setRemoteClipboardText] = useState<string | null>(null);
   const clipboardRequestsRef = useRef(new Map<string, string>());
@@ -125,7 +126,7 @@ export default function RemoteAccessConsole() {
   async function startSession() {
     if (mfaBlocked) { setError('Enable MFA at /mfa/setup before remote access.'); return; }
     if (!agentId) { setError('Select a device / agent first.'); return; }
-    setBusy(true); setError(''); setStatus('Queueing session…'); setHasFrame(false); setTermLog(''); setInputLatencyMs(null); inputSeqRef.current = 0; pendingInputsRef.current.clear(); frameBusyRef.current = false; latestFrameRef.current = 0; inputWsRef.current?.close(); wsRef.current?.close();
+    setBusy(true); setError(''); setStatus('Queueing session…'); setHasFrame(false); setTermLog(''); setInputLatencyMs(null); setDesktopCapabilities([]); inputSeqRef.current = 0; pendingInputsRef.current.clear(); frameBusyRef.current = false; latestFrameRef.current = 0; inputWsRef.current?.close(); wsRef.current?.close();
     try {
       const path = mode === 'desktop' ? '/api/v1/remote-access/desktop' : '/api/v1/remote-access/terminal';
       const body = mode === 'desktop' ? { agent_id: agentId, session_mode: 'control', display_protocol: 'native', monitor_index: monitorIndex } : { agent_id: agentId, shell };
@@ -140,7 +141,7 @@ export default function RemoteAccessConsole() {
         : `${wsBase()}/api/v1/remote-access/sessions/${sid}/dashboard`;
       const ws = new WebSocket(streamUrl); wsRef.current = ws;
       ws.onopen = () => setStatus(mode === 'desktop' ? 'Video connected — waiting for agent' : 'Connected — waiting for agent'); ws.onerror = () => setError("Remote desktop stream failed to connect. Check the agent connection and session authorization."); ws.onclose = () => { if (wsRef.current === ws) setStatus('Disconnected'); };
-      ws.onmessage = (ev) => { try { const msg = JSON.parse(String(ev.data)); const type = msg.type as string; if (type === 'desktop_ready') { setStatus('Desktop ready'); if (Array.isArray(msg.monitors)) setMonitors(msg.monitors); } else if (type === 'clipboard_ack' && msg.request_id) { const op = clipboardRequestsRef.current.get(String(msg.request_id)); clipboardRequestsRef.current.delete(String(msg.request_id)); setClipboardStatus(msg.status === 'ok' ? (op === 'clipboard_set' ? 'Remote clipboard updated.' : 'Remote clipboard request completed.') : String(msg.message || 'Clipboard operation failed.')); } else if (type === 'clipboard_data' && msg.request_id) { clipboardRequestsRef.current.delete(String(msg.request_id)); if (msg.status === 'ok' && typeof msg.data === 'string') { setRemoteClipboardText(msg.data); setClipboardStatus('Remote text received. Press Copy remote text to place it on this device clipboard.'); } else setClipboardStatus(String(msg.message || 'Could not read remote clipboard.')); } else if (type === 'frame' || type === 'desktop_frame') { const b64 = msg.data || msg.frame || msg.image; if (typeof b64 === 'string') drawFrame(b64, msg.width, msg.height, msg.input_event_id, typeof msg.seq === 'number' ? msg.seq : undefined); } else if (type === 'terminal_output' || type === 'stdout' || type === 'output') { const chunk = String(msg.data || msg.output || msg.text || ''); if (chunk) setTermLog((prev) => (prev + chunk).slice(-20000)); } else if (type === 'error') setError(String(msg.message || msg.error || 'Remote session error')); else if (type === 'status') setStatus(String(msg.message || msg.status || 'Active')); } catch {} };
+      ws.onmessage = (ev) => { try { const msg = JSON.parse(String(ev.data)); const type = msg.type as string; if (type === 'desktop_ready') { setStatus('Desktop ready'); setDesktopCapabilities(Array.isArray(msg.capabilities) ? msg.capabilities.filter((v: unknown): v is string => typeof v === 'string') : []); if (Array.isArray(msg.monitors)) setMonitors(msg.monitors); } else if (type === 'clipboard_ack' && msg.request_id) { const op = clipboardRequestsRef.current.get(String(msg.request_id)); clipboardRequestsRef.current.delete(String(msg.request_id)); setClipboardStatus(msg.status === 'ok' ? (op === 'clipboard_set' ? 'Remote clipboard updated.' : 'Remote clipboard request completed.') : String(msg.message || 'Clipboard operation failed.')); } else if (type === 'clipboard_data' && msg.request_id) { clipboardRequestsRef.current.delete(String(msg.request_id)); if (msg.status === 'ok' && typeof msg.data === 'string') { setRemoteClipboardText(msg.data); setClipboardStatus('Remote text received. Press Copy remote text to place it on this device clipboard.'); } else setClipboardStatus(String(msg.message || 'Could not read remote clipboard.')); } else if (type === 'frame' || type === 'desktop_frame') { const b64 = msg.data || msg.frame || msg.image; if (typeof b64 === 'string') drawFrame(b64, msg.width, msg.height, msg.input_event_id, typeof msg.seq === 'number' ? msg.seq : undefined); } else if (type === 'terminal_output' || type === 'stdout' || type === 'output') { const chunk = String(msg.data || msg.output || msg.text || ''); if (chunk) setTermLog((prev) => (prev + chunk).slice(-20000)); } else if (type === 'error') setError(String(msg.message || msg.error || 'Remote session error')); else if (type === 'status') setStatus(String(msg.message || msg.status || 'Active')); } catch {} };
       if (mode === 'desktop') {
         const inputUrl = `${wsBase()}/api/v1/remote-access/sessions/${sid}/dashboard?channel=input&token=${encodeURIComponent(inputToken!)}`;
         const inputWs = new WebSocket(inputUrl); inputWsRef.current = inputWs;
