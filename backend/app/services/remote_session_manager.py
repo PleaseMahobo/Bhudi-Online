@@ -62,6 +62,8 @@ class RemoteSessionState:
     dashboard_input_connections: list[WebSocket] = field(default_factory=list)
     agent_input_connection: WebSocket | None = None
     clipboard_enabled: bool = False
+    clipboard_seen_requests: set[str] = field(default_factory=set)
+    clipboard_request_order: deque[str] = field(default_factory=lambda: deque(maxlen=128))
     transcript: deque[dict[str, Any]] = field(default_factory=lambda: deque(maxlen=50))
     pending_dashboard_messages: deque[dict[str, Any]] = field(default_factory=lambda: deque(maxlen=100))
     pending_input_messages: deque[dict[str, Any]] = field(default_factory=lambda: deque(maxlen=100))
@@ -234,6 +236,8 @@ class RemoteSessionManager:
             state.dashboard_connections.remove(websocket)
         if not state.dashboard_connections:
             state.clipboard_enabled = False
+            state.clipboard_seen_requests.clear()
+            state.clipboard_request_order.clear()
         if not was_input and not state.dashboard_connections and state.agent_connection is None:
             state.status = "idle"
 
@@ -249,6 +253,8 @@ class RemoteSessionManager:
             state.agent_connection = None
         if was_video:
             state.clipboard_enabled = False
+            state.clipboard_seen_requests.clear()
+            state.clipboard_request_order.clear()
         if was_input and not was_video:
             return
         if state.status != "closed":
@@ -268,6 +274,9 @@ class RemoteSessionManager:
             if state.session_type != "desktop" or state.status == "closed" or "clipboard_text_v1" not in state.metadata.get("agent_capabilities", []):
                 enabled = False
             state.clipboard_enabled = enabled
+            if not enabled:
+                state.clipboard_seen_requests.clear()
+                state.clipboard_request_order.clear()
             for websocket in list(state.dashboard_connections):
                 try:
                     await websocket.send_json({
@@ -290,8 +299,10 @@ class RemoteSessionManager:
             error = None
             if state.session_type != "desktop" or state.status == "closed" or not state.clipboard_enabled or "clipboard_text_v1" not in state.metadata.get("agent_capabilities", []):
                 error = "Clipboard sync is not enabled or the agent does not support this protocol."
-            elif not request_id or len(request_id) > 128:
-                error = "Clipboard request identifier is invalid."
+            elif not request_id or len(request_id) > 128 or not str(message.get("origin_id") or "").strip():
+                error = "Clipboard request identifier or origin is invalid."
+            elif request_id in state.clipboard_seen_requests:
+                error = "Duplicate clipboard request was ignored."
             elif message_type == "clipboard_set" and (not valid_text or size > 65536):
                 error = "Clipboard text must be plain text no larger than 64 KiB."
             elif message_type == "clipboard_get" and text_value not in ("", None):
@@ -307,6 +318,12 @@ class RemoteSessionManager:
                     except Exception:
                         pass
                 return
+            if request_id not in state.clipboard_seen_requests:
+                if len(state.clipboard_request_order) == state.clipboard_request_order.maxlen:
+                    expired = state.clipboard_request_order.popleft()
+                    state.clipboard_seen_requests.discard(expired)
+                state.clipboard_request_order.append(request_id)
+                state.clipboard_seen_requests.add(request_id)
             if state.agent_connection is None:
                 for websocket in list(state.dashboard_connections):
                     try:
