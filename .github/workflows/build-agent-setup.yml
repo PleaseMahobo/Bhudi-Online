@@ -139,6 +139,15 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Remove legacy generic customer-installer filename
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view agent-native-latest --json assets --jq '.assets[].name' | grep -Fxq 'BhudiAgent-Setup.exe'; then
+            gh release delete-asset agent-native-latest BhudiAgent-Setup.exe --yes
+          fi
+
   msi:
     needs: build
     runs-on: windows-latest
