@@ -128,7 +128,7 @@ func handleClipboardMessage(sessionID string, envelope map[string]any) map[strin
 			if data == "" {
 				data = strVal(p["data"])
 			}
-			if msgType == "input" || msgType == "" {
+			if msgType == "input" || msgType == "dashboard_message" || msgType == "" {
 				msgType = strVal(p["type"])
 			}
 		}
