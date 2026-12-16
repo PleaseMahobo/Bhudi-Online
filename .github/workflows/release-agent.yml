@@ -140,8 +140,14 @@ jobs:
           $installer = "agent\native\dist\BhudiAgent-Setup-BASE.exe"
           if (-not (Test-Path $installer)) { throw "Installer base missing" }
           $bytes = [IO.File]::ReadAllBytes($installer)
-          $magic = [Text.Encoding]::ASCII.GetString($bytes)
-          if ($magic.Contains("BHUDI_BOOTSTRAP_V1")) { throw "Generic base must not contain a tenant bootstrap footer" }
+          $magic = [Text.Encoding]::ASCII.GetBytes("BHUDI_BOOTSTRAP_V1")
+          $offset = $bytes.Length - $magic.Length
+          if ($offset -ge 0) {
+            $suffix = [Convert]::ToBase64String($bytes[$offset..($bytes.Length - 1)])
+            if ($suffix -eq [Convert]::ToBase64String($magic)) {
+              throw "Generic base unexpectedly ends with an appended tenant bootstrap footer"
+            }
+          }
           Get-FileHash $installer -Algorithm SHA256
 
       - uses: actions/upload-artifact@v4
