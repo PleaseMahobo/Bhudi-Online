@@ -483,6 +483,18 @@ func runDesktopInputChannel(wsURL, sessionID, inputToken, agentToken string, fra
 		}
 
 		eventID := strVal(ev["event_id"])
+		inputType := strVal(ev["type"])
+		validTypes := map[string]bool{"mousemove": true, "mouse": true, "mousedown": true, "mouseup": true, "click": true, "wheel": true, "keydown": true, "keyup": true, "keypress": true, "keyboard": true}
+		if eventID == "" || !validTypes[inputType] {
+			_ = writeJSON(conn, map[string]any{"type": "input_error", "session_id": sessionID, "event_id": eventID, "message": "input event is missing an identifier or has an unsupported type"})
+			continue
+		}
+		if inputType == "keydown" || inputType == "keyup" || inputType == "keypress" || inputType == "keyboard" {
+			if vk, _ := keyboardVirtualKey(strVal(ev["code"]), strVal(ev["key"])); vk == 0 {
+				_ = writeJSON(conn, map[string]any{"type": "input_error", "session_id": sessionID, "event_id": eventID, "message": "keyboard key is not supported by this agent build"})
+				continue
+			}
+		}
 		agentReceivedAt := time.Now().UnixMilli()
 		ev["agent_received_at_ms"] = agentReceivedAt
 		ev["_nw"] = float64(frameW)
