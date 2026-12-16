@@ -232,6 +232,8 @@ class RemoteSessionManager:
             state.dashboard_input_connections.remove(websocket)
         if websocket in state.dashboard_connections:
             state.dashboard_connections.remove(websocket)
+        if not state.dashboard_connections:
+            state.clipboard_enabled = False
         if not was_input and not state.dashboard_connections and state.agent_connection is None:
             state.status = "idle"
 
@@ -245,6 +247,8 @@ class RemoteSessionManager:
         was_video = websocket is None or state.agent_connection is websocket
         if was_video:
             state.agent_connection = None
+        if was_video:
+            state.clipboard_enabled = False
         if was_input and not was_video:
             return
         if state.status != "closed":
