@@ -16,6 +16,7 @@ from app.core.access_tiers import require_mfa_for_actions
 from app.core.dependencies import get_current_user
 from app.core.jwt import create_access_token
 from app.database.session import get_db
+from app.services.remote_session_manager import RemoteSessionManager
 from app.models.agent import Agent
 from app.models.device import Device
 from app.models.tenant import Tenant
@@ -27,6 +28,9 @@ TEST_AGENT_TOKEN = "remote-input-test-agent-token"
 
 
 def _build_client() -> TestClient:
+    # The production manager is process-global; give each test client an isolated
+    # session registry so unrelated tests cannot leave stale WebSocket owners behind.
+    remote_access.remote_session_manager = RemoteSessionManager()
     engine = create_engine(
         "sqlite:///:memory:",
         future=True,
