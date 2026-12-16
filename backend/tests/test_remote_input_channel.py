@@ -314,6 +314,17 @@ def test_clipboard_relay_is_session_scoped_bounded_and_not_transcribed() -> None
 
             dashboard_ws.send_json({
                 "type": "clipboard_set",
+                "request_id": "clipboard-set-1",
+                "origin_id": "portal-test",
+                "data": "duplicate must not be relayed",
+            })
+            duplicate = dashboard_ws.receive_json()
+            assert duplicate["type"] == "clipboard_ack"
+            assert duplicate["status"] == "error"
+            assert "Duplicate" in duplicate["message"]
+
+            dashboard_ws.send_json({
+                "type": "clipboard_set",
                 "request_id": "clipboard-too-large",
                 "origin_id": "portal-test",
                 "data": "x" * 65537,
