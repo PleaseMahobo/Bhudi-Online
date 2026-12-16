@@ -318,16 +318,28 @@ class RemoteSessionManager:
                     except Exception:
                         pass
                 return
-            await state.agent_connection.send_json({
-                "type": "dashboard_message",
-                "payload": {
-                    "type": message_type,
-                    "session_id": state.session_id,
-                    "request_id": request_id,
-                    "origin_id": str(message.get("origin_id") or "")[:128],
-                    **({"data": text_value} if message_type == "clipboard_set" else {}),
-                },
-            })
+            try:
+                await state.agent_connection.send_json({
+                    "type": "dashboard_message",
+                    "payload": {
+                        "type": message_type,
+                        "session_id": state.session_id,
+                        "request_id": request_id,
+                        "origin_id": str(message.get("origin_id") or "")[:128],
+                        **({"data": text_value} if message_type == "clipboard_set" else {}),
+                    },
+                })
+            except Exception:
+                state.clipboard_enabled = False
+                for websocket in list(state.dashboard_connections):
+                    try:
+                        await websocket.send_json({
+                            "type": "clipboard_ack", "session_id": state.session_id,
+                            "request_id": request_id, "op": message_type,
+                            "status": "error", "message": "Remote agent connection failed; clipboard request was not delivered.",
+                        })
+                    except Exception:
+                        pass
             return
 
         if message_type in _INPUT_EVENT_TYPES:
@@ -358,7 +370,18 @@ class RemoteSessionManager:
                     except Exception:
                         pass
                 return
-            await state.agent_input_connection.send_json(envelope)
+            try:
+                await state.agent_input_connection.send_json(envelope)
+            except Exception:
+                state.agent_input_connection = None
+                for websocket in list(state.dashboard_input_connections):
+                    try:
+                        await websocket.send_json({
+                            "type": "input_error", "event_id": event_id,
+                            "message": "Remote input channel failed while sending; event was not confirmed.",
+                        })
+                    except Exception:
+                        pass
             return
 
         # Older portal builds sent terminal_input/data. Normalize that
