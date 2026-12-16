@@ -148,7 +148,7 @@ def test_terminal_session_relays_dashboard_input_and_agent_output(monkeypatch) -
             assert agent_command["type"] == "dashboard_message"
             assert agent_command["payload"]["type"] == "command"
             assert agent_command["payload"]["command"] == "hostname"
-            agent_ws.send_json({"type": "output", "session_id": session_id, "stream": "stdout", "data": "bhudi\\\\operator"})
+            agent_ws.send_json({"type": "output", "session_id": session_id, "stream": "stdout", "data": "bhudi-operator"})
             output = dashboard_ws.receive_json()
             assert output["type"] == "output"
             assert output["data"] == "bhudi\\operator"
