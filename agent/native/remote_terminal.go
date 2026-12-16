@@ -164,6 +164,8 @@ func runTerminalSession(wsURL, sessionID, shellName, cwd, agentToken string) {
 
 	stop := make(chan struct{})
 	var once sync.Once
+	closeReason := atomic.Value{}
+	closeReason.Store("shell_exited")
 	closeStop := func() { once.Do(func() { close(stop) }) }
 
 	var wg sync.WaitGroup
@@ -217,6 +219,7 @@ func runTerminalSession(wsURL, sessionID, shellName, cwd, agentToken string) {
 			_, raw, readErr := conn.ReadMessage()
 			if readErr != nil {
 				fmt.Printf("[remote-terminal] session=%s event=websocket_disconnected err=%v\n", sessionID, readErr)
+				closeReason.Store("websocket_disconnected")
 				return
 			}
 			var message map[string]any
@@ -240,6 +243,7 @@ func runTerminalSession(wsURL, sessionID, shellName, cwd, agentToken string) {
 					n, writeErr := io.WriteString(stdin, input)
 					if writeErr != nil {
 						fmt.Printf("[remote-terminal] session=%s event=stdin_write_failed bytes_written=%d bytes_expected=%d err=%v\n", sessionID, n, len(input), writeErr)
+						closeReason.Store("stdin_write_failed")
 						_ = send(map[string]any{"type": "error", "session_id": sessionID, "message": "terminal command could not be delivered to shell"})
 						return
 					}
@@ -253,7 +257,7 @@ func runTerminalSession(wsURL, sessionID, shellName, cwd, agentToken string) {
 					}
 				case "close":
 					fmt.Printf("[remote-terminal] session=%s event=close_requested source=dashboard_message\n", sessionID)
-					_ = send(map[string]any{"type": "session_closed", "session_id": sessionID, "reason": "closed_by_operator"})
+					closeReason.Store("closed_by_operator")
 					_ = stdin.Close()
 					if cmd.Process != nil {
 						_ = cmd.Process.Kill()
@@ -263,6 +267,7 @@ func runTerminalSession(wsURL, sessionID, shellName, cwd, agentToken string) {
 			}
 			if msgType == "close" {
 				fmt.Printf("[remote-terminal] session=%s event=close_requested source=control\n", sessionID)
+				closeReason.Store("closed_by_operator")
 				_ = stdin.Close()
 				if cmd.Process != nil {
 					_ = cmd.Process.Kill()
@@ -281,7 +286,8 @@ func runTerminalSession(wsURL, sessionID, shellName, cwd, agentToken string) {
 	waitErr := cmd.Wait()
 	// Close the portal-side session explicitly when the shell exits naturally.
 	// This prevents the relay from treating a completed shell as a reconnectable agent wait.
-	_ = send(map[string]any{"type": "session_closed", "session_id": sessionID, "reason": "shell_exited"})
+	reason, _ := closeReason.Load().(string)
+	_ = send(map[string]any{"type": "session_closed", "session_id": sessionID, "reason": reason})
 	fmt.Printf("[remote-terminal] session=%s event=shell_exited pid=%d stdout_bytes=%d stderr_bytes=%d err=%v\n", sessionID, cmd.Process.Pid, stdoutBytes.Load(), stderrBytes.Load(), waitErr)
 	fmt.Printf("[remote-terminal] session=%s event=session_ended stdout_bytes=%d stderr_bytes=%d\n", sessionID, stdoutBytes.Load(), stderrBytes.Load())
 }
