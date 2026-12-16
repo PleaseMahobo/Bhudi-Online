@@ -7,7 +7,7 @@ import ("strings"; "fmt")
 // printable keys; physical codes keep modifiers and navigation keys stable.
 func keyboardVirtualKey(code, key string) (byte, bool) {
     c := strings.ToLower(strings.TrimSpace(code))
-    if strings.HasPrefix(c, "key") && len(c) == 4 { return c[3], false }
+    if strings.HasPrefix(c, "key") && len(c) == 4 { return c[3] - 32, false }
     if strings.HasPrefix(c, "digit") && len(c) == 6 { return c[5], false }
     if strings.HasPrefix(c, "numpad") && len(c) == 7 && c[6] >= '0' && c[6] <= '9' { return c[6], false }
     if strings.HasPrefix(c, "f") && len(c) <= 3 {
