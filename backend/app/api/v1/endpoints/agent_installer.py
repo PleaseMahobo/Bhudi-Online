@@ -66,7 +66,7 @@ def installer_info(
         logger.exception("enrollment token for installer info failed")
 
     return {
-        "version": os.getenv("BHUDI_AGENT_VERSION", "2.2.13"),
+        "version": os.getenv("BHUDI_AGENT_VERSION", "2.2.14"),
         "release_tag": "agent-native-latest",
         "server_url": os.getenv(
             "BHUDI_PUBLIC_API_URL",

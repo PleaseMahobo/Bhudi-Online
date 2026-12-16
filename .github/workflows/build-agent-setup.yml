@@ -19,7 +19,7 @@ permissions:
   contents: read
 
 env:
-  AGENT_VERSION: "2.2.13"
+  AGENT_VERSION: "2.2.14"
 
 jobs:
   build:
@@ -43,6 +43,10 @@ jobs:
           go mod tidy
           go mod download
           go mod verify
+
+      - name: Run native agent Go tests
+        working-directory: agent/native
+        run: go test ./... -count=1
 
       - name: Build native binaries
         working-directory: agent/native
@@ -111,17 +115,17 @@ jobs:
           tag_name: agent-native-latest
           name: Bhudi Native Agent (no Python)
           body: |
-            ## Standalone agents **2.2.13**
+            ## Standalone agents **2.2.14**
 
             | File | Notes |
             |------|-------|
-            | `BhudiAgent-Setup.exe` | Windows installer v2.2.13 — adaptive remote desktop FPS + freeze recovery |
+            | `BhudiAgent-Setup.exe` | Windows installer v2.2.14 — adaptive remote desktop FPS + freeze recovery |
             | `bhudi-agent-setup.msi` | Intune/GPO |
             | `bhudi-agent.exe` / `bhudi-support.exe` | Binaries |
 
             Portal download embeds enrollment automatically.
 
-            After install: `bhudi-agent.exe version` must print **2.2.13**.
+            After install: `bhudi-agent.exe version` must print **2.2.14**.
           files: |
             agent/native/dist/BhudiAgent-Setup.exe
             agent/native/dist/bhudi-agent.exe
