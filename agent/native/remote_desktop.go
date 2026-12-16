@@ -229,7 +229,7 @@ func runDesktopSession(wsURL, sessionID, sessionMode, displayProtocol string, mo
 	inputTiming := &desktopInputTiming{}
 
 	if sessionMode == "control" {
-		go runDesktopInputChannel(inputWSURL(wsURL, inputToken), sessionID, inputToken, agentToken, nativeW, nativeH, ox, oy, inputTiming, closeStop)
+		go runDesktopInputChannel(inputWSURL(wsURL, inputToken), sessionID, inputToken, agentToken, nativeW, nativeH, ox, oy, stop, inputTiming, closeStop)
 	}
 
 	// Gorilla WebSocket permits one concurrent writer; clipboard acknowledgements and frames share this lock.
@@ -389,7 +389,7 @@ func runDesktopSession(wsURL, sessionID, sessionMode, displayProtocol string, mo
 	}
 }
 
-func runDesktopInputChannel(wsURL, sessionID, inputToken, agentToken string, frameW, frameH, originX, originY int, timing *desktopInputTiming, closeSession func()) {
+func runDesktopInputChannel(wsURL, sessionID, inputToken, agentToken string, frameW, frameH, originX, originY int, stop <-chan struct{}, timing *desktopInputTiming, closeSession func()) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 
@@ -406,6 +406,15 @@ func runDesktopInputChannel(wsURL, sessionID, inputToken, agentToken string, fra
 		return
 	}
 	defer conn.Close()
+	inputDone := make(chan struct{})
+	defer close(inputDone)
+	go func() {
+		select {
+		case <-stop:
+			_ = conn.Close()
+		case <-inputDone:
+		}
+	}()
 	_ = conn.SetReadDeadline(time.Now().Add(30 * time.Second))
 	_, attach, err := conn.ReadMessage()
 	if err != nil {
