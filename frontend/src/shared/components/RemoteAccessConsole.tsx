@@ -41,6 +41,12 @@ export default function RemoteAccessConsole() {
   const wsRef = useRef<WebSocket | null>(null); const inputWsRef = useRef<WebSocket | null>(null); const canvasRef = useRef<HTMLCanvasElement | null>(null); const frameSize = useRef({ w: 1280, h: 720 });
   const inputSeqRef = useRef(0); const pendingInputsRef = useRef(new Map<string, { browserSentAtMs: number; ackAtMs: number; windowsInputAtMs?: number }>());
   const frameBusyRef = useRef(false); const latestFrameRef = useRef(0); const lastMouseSentRef = useRef(0);
+  const pressedKeysRef = useRef(new Map<string, { key: string; code: string }>());
+  const [clipboardEnabled, setClipboardEnabled] = useState(false);
+  const [clipboardStatus, setClipboardStatus] = useState('Clipboard sync is off');
+  const [remoteClipboardText, setRemoteClipboardText] = useState<string | null>(null);
+  const clipboardRequestsRef = useRef(new Map<string, string>());
+  const clipboardOriginRef = useRef('');
   const loadDevices = useCallback(async () => { try { const rows = await getDevices().catch(() => []); setDevices(Array.isArray(rows) ? (rows as Device[]) : []); } catch { setDevices([]); } }, []);
   useEffect(() => { void loadDevices(); const id = setInterval(loadDevices, 15000); return () => clearInterval(id); }, [loadDevices]);
   useEffect(() => { const a = searchParams.get('agent') || searchParams.get('device') || ''; const m = searchParams.get('mode'); if (a) setAgentId(a); if (m === 'desktop' || m === 'terminal') setMode(m); }, [searchParams]);
@@ -127,8 +133,8 @@ export default function RemoteAccessConsole() {
   function onCanvasClick(e: React.MouseEvent<HTMLCanvasElement>) { e.preventDefault(); }
   function onCanvasMouseMove(e: React.MouseEvent<HTMLCanvasElement>) { const now = Date.now(); if (now - lastMouseSentRef.current < 40) return; lastMouseSentRef.current = now; const { x, y } = canvasCoords(e); sendInput({ type: 'mousemove', x, y }); }
   function onCanvasWheel(e: React.WheelEvent<HTMLCanvasElement>) { e.preventDefault(); const { x, y } = canvasCoords(e); sendInput({ type: 'wheel', x, y, deltaY: e.deltaY }); }
-  function onCanvasKeyDown(e: React.KeyboardEvent<HTMLCanvasElement>) { e.preventDefault(); sendInput({ type: 'keydown', key: e.key, code: e.code }); }
-  function onCanvasKeyUp(e: React.KeyboardEvent<HTMLCanvasElement>) { e.preventDefault(); sendInput({ type: 'keyup', key: e.key, code: e.code }); }
+  function onCanvasKeyDown(e: React.KeyboardEvent<HTMLCanvasElement>) { e.preventDefault(); if (e.repeat || pressedKeysRef.current.has(e.code)) return; const item = { key: e.key, code: e.code }; pressedKeysRef.current.set(e.code, item); if (!sendInput({ type: 'keydown', key: e.key, code: e.code, ctrlKey: e.ctrlKey, altKey: e.altKey, shiftKey: e.shiftKey, metaKey: e.metaKey })) pressedKeysRef.current.delete(e.code); }
+  function onCanvasKeyUp(e: React.KeyboardEvent<HTMLCanvasElement>) { e.preventDefault(); pressedKeysRef.current.delete(e.code); sendInput({ type: 'keyup', key: e.key, code: e.code, ctrlKey: e.ctrlKey, altKey: e.altKey, shiftKey: e.shiftKey, metaKey: e.metaKey }); }
 
   return (<div className="space-y-4">
     {mfaBlocked && <MfaRequiredPanel title="Remote access locked" />}
