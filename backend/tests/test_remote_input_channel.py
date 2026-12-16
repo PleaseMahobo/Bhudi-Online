@@ -259,6 +259,10 @@ def test_clipboard_relay_is_session_scoped_bounded_and_not_transcribed() -> None
         ) as agent_ws:
             assert agent_ws.receive_json()["type"] == "session_attached"
             dashboard_ws.receive_json()  # agent_connected
+            dashboard_ws.send_json({"type": "clipboard_enable", "enabled": True})
+            permission = dashboard_ws.receive_json()
+            assert permission["type"] == "clipboard_permission"
+            assert permission["enabled"] is True
             dashboard_ws.send_json({
                 "type": "clipboard_set",
                 "request_id": "clipboard-set-1",
