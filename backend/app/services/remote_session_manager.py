@@ -36,6 +36,8 @@ _NON_TRANSCRIPT_TYPES = frozenset(
         "session_attached",
         "agent_connected",
         "agent_disconnected",
+        "clipboard_ack",
+        "clipboard_data",
     }
 )
 
@@ -59,6 +61,9 @@ class RemoteSessionState:
     agent_connection: WebSocket | None = None
     dashboard_input_connections: list[WebSocket] = field(default_factory=list)
     agent_input_connection: WebSocket | None = None
+    clipboard_enabled: bool = False
+    clipboard_seen_requests: set[str] = field(default_factory=set)
+    clipboard_request_order: deque[str] = field(default_factory=lambda: deque(maxlen=128))
     transcript: deque[dict[str, Any]] = field(default_factory=lambda: deque(maxlen=50))
     pending_dashboard_messages: deque[dict[str, Any]] = field(default_factory=lambda: deque(maxlen=100))
     pending_input_messages: deque[dict[str, Any]] = field(default_factory=lambda: deque(maxlen=100))
@@ -229,6 +234,10 @@ class RemoteSessionManager:
             state.dashboard_input_connections.remove(websocket)
         if websocket in state.dashboard_connections:
             state.dashboard_connections.remove(websocket)
+        if not state.dashboard_connections:
+            state.clipboard_enabled = False
+            state.clipboard_seen_requests.clear()
+            state.clipboard_request_order.clear()
         if not was_input and not state.dashboard_connections and state.agent_connection is None:
             state.status = "idle"
 
@@ -242,6 +251,10 @@ class RemoteSessionManager:
         was_video = websocket is None or state.agent_connection is websocket
         if was_video:
             state.agent_connection = None
+        if was_video:
+            state.clipboard_enabled = False
+            state.clipboard_seen_requests.clear()
+            state.clipboard_request_order.clear()
         if was_input and not was_video:
             return
         if state.status != "closed":
@@ -253,14 +266,139 @@ class RemoteSessionManager:
         if state is None:
             return
 
-        if message.get("type") in _INPUT_EVENT_TYPES:
+        message_type = str(message.get("type") or "")
+
+        # Clipboard permission is explicit and scoped to this live desktop session.
+        if message_type == "clipboard_enable":
+            enabled = message.get("enabled") is True
+            if state.session_type != "desktop" or state.status == "closed" or "clipboard_text_v1" not in state.metadata.get("agent_capabilities", []):
+                enabled = False
+            state.clipboard_enabled = enabled
+            if not enabled:
+                state.clipboard_seen_requests.clear()
+                state.clipboard_request_order.clear()
+            for websocket in list(state.dashboard_connections):
+                try:
+                    await websocket.send_json({
+                        "type": "clipboard_permission",
+                        "session_id": state.session_id,
+                        "enabled": state.clipboard_enabled,
+                    })
+                except Exception:
+                    pass
+            return
+
+        # Clipboard is opt-in at the server and only relayed over the authenticated
+        # desktop session's primary socket. Never put clipboard payloads in the
+        # transcript or a reconnect queue.
+        if message_type in {"clipboard_set", "clipboard_get"}:
+            request_id = str(message.get("request_id") or "")
+            text_value = message.get("data", "")
+            valid_text = isinstance(text_value, str)
+            size = len(text_value.encode("utf-8")) if valid_text else 0
+            error = None
+            if state.session_type != "desktop" or state.status == "closed" or not state.clipboard_enabled or "clipboard_text_v1" not in state.metadata.get("agent_capabilities", []):
+                error = "Clipboard sync is not enabled or the agent does not support this protocol."
+            elif not request_id or len(request_id) > 128 or not str(message.get("origin_id") or "").strip():
+                error = "Clipboard request identifier or origin is invalid."
+            elif request_id in state.clipboard_seen_requests:
+                error = "Duplicate clipboard request was ignored."
+            elif message_type == "clipboard_set" and (not valid_text or size > 65536):
+                error = "Clipboard text must be plain text no larger than 64 KiB."
+            elif message_type == "clipboard_get" and text_value not in ("", None):
+                error = "Clipboard read requests must not include data."
+            if error:
+                for websocket in list(state.dashboard_connections):
+                    try:
+                        await websocket.send_json({
+                            "type": "clipboard_ack", "session_id": state.session_id,
+                            "request_id": request_id, "op": message_type,
+                            "status": "error", "message": error,
+                        })
+                    except Exception:
+                        pass
+                return
+            if request_id not in state.clipboard_seen_requests:
+                if len(state.clipboard_request_order) == state.clipboard_request_order.maxlen:
+                    expired = state.clipboard_request_order.popleft()
+                    state.clipboard_seen_requests.discard(expired)
+                state.clipboard_request_order.append(request_id)
+                state.clipboard_seen_requests.add(request_id)
+            if state.agent_connection is None:
+                for websocket in list(state.dashboard_connections):
+                    try:
+                        await websocket.send_json({
+                            "type": "clipboard_ack", "session_id": state.session_id,
+                            "request_id": request_id, "op": message_type,
+                            "status": "error", "message": "Remote agent is disconnected; clipboard request was not sent.",
+                        })
+                    except Exception:
+                        pass
+                return
+            try:
+                await state.agent_connection.send_json({
+                    "type": "dashboard_message",
+                    "payload": {
+                        "type": message_type,
+                        "session_id": state.session_id,
+                        "request_id": request_id,
+                        "origin_id": str(message.get("origin_id") or "")[:128],
+                        **({"data": text_value} if message_type == "clipboard_set" else {}),
+                    },
+                })
+            except Exception:
+                state.clipboard_enabled = False
+                for websocket in list(state.dashboard_connections):
+                    try:
+                        await websocket.send_json({
+                            "type": "clipboard_ack", "session_id": state.session_id,
+                            "request_id": request_id, "op": message_type,
+                            "status": "error", "message": "Remote agent connection failed; clipboard request was not delivered.",
+                        })
+                    except Exception:
+                        pass
+            return
+
+        if message_type in _INPUT_EVENT_TYPES:
+            event_id = str(message.get("event_id") or "")
+            if state.session_type != "desktop" or state.status == "closed" or not event_id or len(event_id) > 128 or (message_type in {"keydown", "keyup", "keypress", "keyboard"} and "keyboard_physical_v1" not in state.metadata.get("agent_capabilities", [])):
+                for websocket in list(state.dashboard_input_connections):
+                    try:
+                        await websocket.send_json({
+                            "type": "input_error", "event_id": event_id,
+                            "message": "Input event rejected: invalid session, closed session, or missing event identifier.",
+                        })
+                    except Exception:
+                        pass
+                return
             enriched = dict(message)
             enriched["backend_received_at_ms"] = _now_ms()
             envelope = {"type": "input", "payload": enriched}
             if state.agent_input_connection is None:
-                state.pending_input_messages.append(envelope)
+                # Never queue stale keydown events: replaying them after reconnect
+                # can leave a modifier or key held indefinitely.
+                for websocket in list(state.dashboard_input_connections):
+                    try:
+                        await websocket.send_json({
+                            "type": "input_error",
+                            "event_id": str(message.get("event_id") or ""),
+                            "message": "Remote input channel is unavailable; event was not delivered.",
+                        })
+                    except Exception:
+                        pass
                 return
-            await state.agent_input_connection.send_json(envelope)
+            try:
+                await state.agent_input_connection.send_json(envelope)
+            except Exception:
+                state.agent_input_connection = None
+                for websocket in list(state.dashboard_input_connections):
+                    try:
+                        await websocket.send_json({
+                            "type": "input_error", "event_id": event_id,
+                            "message": "Remote input channel failed while sending; event was not confirmed.",
+                        })
+                    except Exception:
+                        pass
             return
 
         # Older portal builds sent terminal_input/data. Normalize that
@@ -287,6 +425,18 @@ class RemoteSessionManager:
             return
 
         event_type = str(message.get("type") or "")
+        if event_type == "clipboard_data":
+            clipboard_value = message.get("data")
+            if state.session_type != "desktop" or not state.clipboard_enabled or not isinstance(clipboard_value, str) or len(clipboard_value.encode("utf-8")) > 65536:
+                message = {
+                    "type": "clipboard_ack",
+                    "session_id": state.session_id,
+                    "request_id": str(message.get("request_id") or ""),
+                    "op": "clipboard_get",
+                    "status": "error",
+                    "message": "Remote clipboard response was invalid or exceeded 64 KiB.",
+                }
+                event_type = "clipboard_ack"
         # Never buffer full JPEG frames (or high-rate acks) in the transcript —
         # that was a major source of lag and memory growth during remote desktop.
         if event_type not in _NON_TRANSCRIPT_TYPES and not event_type.startswith("input_"):
@@ -294,9 +444,13 @@ class RemoteSessionManager:
 
         if event_type in {"ready", "desktop_ready"}:
             state.status = "active"
+        if event_type == "desktop_ready":
+            capabilities = message.get("capabilities")
+            if isinstance(capabilities, list):
+                state.metadata["agent_capabilities"] = [value for value in capabilities if isinstance(value, str)][:32]
         elif event_type == "session_closed":
             state.status = "closed"
-        if event_type == "input_ack":
+        if event_type in {"input_ack", "input_error"}:
             dead: list[WebSocket] = []
             for websocket in state.dashboard_input_connections:
                 try:
@@ -317,6 +471,7 @@ class RemoteSessionManager:
         if state is None:
             return None
         state.status = "closed"
+        state.clipboard_enabled = False
         message = {"type": "close", "reason": reason, "session_id": state.session_id}
         if state.agent_connection is not None:
             await state.agent_connection.send_json(message)

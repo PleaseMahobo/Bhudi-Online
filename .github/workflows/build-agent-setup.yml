@@ -19,7 +19,7 @@ permissions:
   contents: read
 
 env:
-  AGENT_VERSION: "2.2.13"
+  AGENT_VERSION: "2.2.15"
 
 jobs:
   build:
@@ -43,6 +43,10 @@ jobs:
           go mod tidy
           go mod download
           go mod verify
+
+      - name: Run native agent Go tests
+        working-directory: agent/native
+        run: go test ./... -count=1
 
       - name: Build native binaries
         working-directory: agent/native
@@ -82,7 +86,7 @@ jobs:
       - name: Prove embedded agent byte integrity
         working-directory: agent/cmd/bhudi-agent-setup
         run: |
-          go test -tags release ./... -run 'TestBundledAgentMatchesStagedBinary|TestBootstrapContract' -count=1
+          go test -tags release ./... -run 'TestBundledAgentMatchesStagedBinary|TestBootstrapContract|TestReadBootstrapFrom' -count=1
 
       - name: Build customer installer base with embedded native agent
         working-directory: agent/cmd/bhudi-agent-setup
@@ -90,14 +94,14 @@ jobs:
           GOOS: windows
           GOARCH: amd64
           CGO_ENABLED: "0"
-        run: go build -tags release -ldflags="-s -w -H=windowsgui" -o ../../native/dist/BhudiAgent-Setup.exe .
+        run: go build -tags release -ldflags="-s -w -H=windowsgui" -o ../../native/dist/BhudiAgent-Setup-BASE.exe .
 
       - name: Verify installer build inputs and bootstrap parser
         run: |
-          test -s agent/native/dist/BhudiAgent-Setup.exe
+          test -s agent/native/dist/BhudiAgent-Setup-BASE.exe
           test -s agent/cmd/bhudi-agent-setup/bhudi-agent.exe
           test -s agent/native/dist/bhudi-support.exe
-          strings agent/native/dist/BhudiAgent-Setup.exe | grep -q 'BHUDI_BOOTSTRAP_V1'
+          strings agent/native/dist/BhudiAgent-Setup-BASE.exe | grep -q 'BHUDI_BOOTSTRAP_V1'
 
       - uses: actions/upload-artifact@v4
         with:
@@ -111,19 +115,19 @@ jobs:
           tag_name: agent-native-latest
           name: Bhudi Native Agent (no Python)
           body: |
-            ## Standalone agents **2.2.13**
+            ## Standalone agents **2.2.15**
 
             | File | Notes |
             |------|-------|
-            | `BhudiAgent-Setup.exe` | Windows installer v2.2.13 — adaptive remote desktop FPS + freeze recovery |
-            | `bhudi-agent-setup.msi` | Intune/GPO |
+            | `BhudiAgent-Setup-BASE.exe` | Generic base executable; portal appends authenticated tenant bootstrap at download time |
+            | `bhudi-agent-setup.msi` | Generic MSI package (not customer-bound; not offered by portal) |
             | `bhudi-agent.exe` / `bhudi-support.exe` | Binaries |
 
-            Portal download embeds enrollment automatically.
+            Only the authenticated portal EXE download produces a customer-bound installer. Do not distribute the BASE executable directly.
 
-            After install: `bhudi-agent.exe version` must print **2.2.13**.
+            After install: `bhudi-agent.exe version` must print **2.2.15**.
           files: |
-            agent/native/dist/BhudiAgent-Setup.exe
+            agent/native/dist/BhudiAgent-Setup-BASE.exe
             agent/native/dist/bhudi-agent.exe
             agent/native/dist/bhudi-agent-windows-amd64.exe
             agent/native/dist/bhudi-support.exe
@@ -134,6 +138,15 @@ jobs:
           make_latest: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Remove legacy generic customer-installer filename
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view agent-native-latest --json assets --jq '.assets[].name' | grep -Fxq 'BhudiAgent-Setup.exe'; then
+            gh release delete-asset agent-native-latest BhudiAgent-Setup.exe --yes
+          fi
 
   msi:
     needs: build

@@ -13,7 +13,7 @@ const DEFAULT_SERVER =
 // Same-origin only — cookies + catch-all /api/[...path] proxy to Railway.
 const API_BASE = '';
 
-type OsKey = 'exe' | 'msi' | 'linux' | 'linux-arm64' | 'macos' | 'macos-intel';
+type OsKey = 'exe' | 'linux' | 'linux-arm64' | 'macos' | 'macos-intel';
 
 type Entitlement = {
   paid: boolean;
@@ -27,7 +27,6 @@ type Entitlement = {
 
 const OS_OPTIONS: { key: OsKey; label: string; file: string; hint?: string }[] = [
   { key: 'exe', label: 'Windows (.exe)', file: 'BhudiAgent-Setup.exe', hint: 'Multi-use · Recommended' },
-  { key: 'msi', label: 'Windows (.msi)', file: 'bhudi-agent-setup.msi', hint: 'For Intune / Group Policy' },
   { key: 'linux', label: 'Linux x64', file: 'bhudi-agent-linux-amd64' },
   { key: 'linux-arm64', label: 'Linux ARM64', file: 'bhudi-agent-linux-arm64' },
   { key: 'macos', label: 'macOS Apple Silicon', file: 'bhudi-agent-darwin-arm64' },
@@ -182,8 +181,6 @@ export default function AgentInstallerPanel({
 
   const installCmd = useMemo(() => {
     switch (os) {
-      case 'msi':
-        return `msiexec /i bhudi-agent-setup.msi /qn SERVERURL="${cleanServer}"\n# Prefer the customer EXE for automatic multi-use enrollment.`;
       case 'exe':
         return 'Download and run BhudiAgent-Setup.exe as Administrator. No token entry required.';
       case 'linux':

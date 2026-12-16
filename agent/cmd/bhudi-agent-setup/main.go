@@ -23,6 +23,7 @@ const (
 type bootstrap struct {
 	ServerURL       string `json:"server_url"`
 	EnrollmentToken string `json:"enrollment_token"`
+	TenantID        string `json:"tenant_id"`
 }
 
 type installedIdentity struct {
@@ -88,7 +89,7 @@ func runInstallWorker() {
 	if server == "" {
 		server = defaultServer
 	}
-	if strings.TrimSpace(boot.EnrollmentToken) == "" {
+	if strings.TrimSpace(boot.EnrollmentToken) == "" || strings.TrimSpace(boot.TenantID) == "" {
 		fail("Customer enrollment information is missing. Download a fresh installer from the Bhudi portal.")
 	}
 	if runtime.GOOS != "windows" {
@@ -260,34 +261,39 @@ func readBootstrap() (bootstrap, error) {
 	if err != nil {
 		return bootstrap{}, err
 	}
+	return readBootstrapFrom(f, stat.Size())
+}
+
+// readBootstrapFrom parses the exact footer appended by the authenticated portal.
+// It is kept separate from os.Executable so CI can exercise the production format.
+func readBootstrapFrom(r io.ReaderAt, size int64) (bootstrap, error) {
 	footerSize := int64(len(magic) + 8)
-	if stat.Size() < footerSize {
+	if size < footerSize {
 		return bootstrap{}, fmt.Errorf("customer bootstrap payload not found")
 	}
-	if _, err = f.Seek(-footerSize, io.SeekEnd); err != nil {
-		return bootstrap{}, err
-	}
 	footer := make([]byte, footerSize)
-	if _, err = io.ReadFull(f, footer); err != nil {
+	if _, err := r.ReadAt(footer, size-footerSize); err != nil {
 		return bootstrap{}, err
 	}
 	if string(footer[8:]) != magic {
 		return bootstrap{}, fmt.Errorf("invalid customer bootstrap footer")
 	}
 	length := binary.LittleEndian.Uint64(footer[:8])
-	if length == 0 || length > 1024*1024 || int64(length)+footerSize > stat.Size() {
+	if length == 0 || length > 1024*1024 || int64(length)+footerSize > size {
 		return bootstrap{}, fmt.Errorf("invalid customer bootstrap length")
 	}
-	if _, err = f.Seek(-(footerSize + int64(length)), io.SeekEnd); err != nil {
-		return bootstrap{}, err
-	}
-	payload := make([]byte, length)
-	if _, err = io.ReadFull(f, payload); err != nil {
+	payload := make([]byte, int(length))
+	if _, err := r.ReadAt(payload, size-footerSize-int64(length)); err != nil {
 		return bootstrap{}, err
 	}
 	var boot bootstrap
-	if err = json.Unmarshal(payload, &boot); err != nil {
+	if err := json.Unmarshal(payload, &boot); err != nil {
 		return bootstrap{}, fmt.Errorf("invalid customer bootstrap payload")
+	}
+	if strings.TrimSpace(boot.ServerURL) == "" ||
+		strings.TrimSpace(boot.EnrollmentToken) == "" ||
+		strings.TrimSpace(boot.TenantID) == "" {
+		return bootstrap{}, fmt.Errorf("customer bootstrap is missing server URL, enrollment token, or tenant ID")
 	}
 	return boot, nil
 }

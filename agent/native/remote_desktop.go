@@ -209,7 +209,10 @@ func runDesktopSession(wsURL, sessionID, sessionMode, displayProtocol string, mo
 		"native_w": fw, "native_h": fh,
 		"monitor_index": monitorIndex, "origin_x": ox, "origin_y": oy,
 		"encoding": "jpeg", "monitors": mons,
-		"agent_version": agentVersion, "console_session": activeConsoleSessionID(),
+		"agent_version": agentVersion,
+		"protocol_version": 2,
+		"capabilities": []string{"keyboard_physical_v1", "clipboard_text_v1"},
+		"console_session": activeConsoleSessionID(),
 		"frame_interval_ms": int(desktopFrameInterval / time.Millisecond),
 		"max_width":         desktopMaxWidth,
 		"jpeg_quality":      desktopJPEGQuality,
@@ -226,8 +229,11 @@ func runDesktopSession(wsURL, sessionID, sessionMode, displayProtocol string, mo
 	inputTiming := &desktopInputTiming{}
 
 	if sessionMode == "control" {
-		go runDesktopInputChannel(inputWSURL(wsURL, inputToken), sessionID, inputToken, agentToken, nativeW, nativeH, ox, oy, inputTiming, closeStop)
+		go runDesktopInputChannel(inputWSURL(wsURL, inputToken), sessionID, inputToken, agentToken, nativeW, nativeH, ox, oy, stop, inputTiming, closeStop)
 	}
+
+	// Gorilla WebSocket permits one concurrent writer; clipboard acknowledgements and frames share this lock.
+	var writeMu sync.Mutex
 
 	// Ping ticker keeps the link alive through proxies.
 	go func() {
@@ -268,7 +274,11 @@ func runDesktopSession(wsURL, sessionID, sessionMode, displayProtocol string, mo
 			}
 			// Clipboard may also arrive on the main desktop socket (portal flexibility).
 			if reply := handleClipboardMessage(sessionID, message); reply != nil {
+				writeMu.Lock()
+				_ = conn.SetWriteDeadline(time.Now().Add(3 * time.Second))
 				_ = writeJSON(conn, reply)
+				_ = conn.SetWriteDeadline(time.Time{})
+				writeMu.Unlock()
 				continue
 			}
 			if msgType == "close" {
@@ -278,7 +288,6 @@ func runDesktopSession(wsURL, sessionID, sessionMode, displayProtocol string, mo
 	}()
 
 	var writeBusy atomic.Bool
-	var writeMu sync.Mutex
 
 	interval := desktopFrameInterval
 	ticker := time.NewTicker(interval)
@@ -380,7 +389,7 @@ func runDesktopSession(wsURL, sessionID, sessionMode, displayProtocol string, mo
 	}
 }
 
-func runDesktopInputChannel(wsURL, sessionID, inputToken, agentToken string, frameW, frameH, originX, originY int, timing *desktopInputTiming, closeSession func()) {
+func runDesktopInputChannel(wsURL, sessionID, inputToken, agentToken string, frameW, frameH, originX, originY int, stop <-chan struct{}, timing *desktopInputTiming, closeSession func()) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 
@@ -397,6 +406,15 @@ func runDesktopInputChannel(wsURL, sessionID, inputToken, agentToken string, fra
 		return
 	}
 	defer conn.Close()
+	inputDone := make(chan struct{})
+	defer close(inputDone)
+	go func() {
+		select {
+		case <-stop:
+			_ = conn.Close()
+		case <-inputDone:
+		}
+	}()
 	_ = conn.SetReadDeadline(time.Now().Add(30 * time.Second))
 	_, attach, err := conn.ReadMessage()
 	if err != nil {
@@ -417,6 +435,14 @@ func runDesktopInputChannel(wsURL, sessionID, inputToken, agentToken string, fra
 		return
 	}
 
+	pressedKeys := make(map[string]map[string]any)
+	defer func() {
+		for _, keyEvent := range pressedKeys {
+			keyEvent["type"] = "keyup"
+			keyEvent["synthetic_release"] = true
+			applyDesktopInputAt(keyEvent, frameW, frameH, originX, originY)
+		}
+	}()
 	for {
 		_, raw, err := conn.ReadMessage()
 		if err != nil {
@@ -457,12 +483,28 @@ func runDesktopInputChannel(wsURL, sessionID, inputToken, agentToken string, fra
 		}
 
 		eventID := strVal(ev["event_id"])
+		inputType := strVal(ev["type"])
+		validTypes := map[string]bool{"mousemove": true, "mouse": true, "mousedown": true, "mouseup": true, "click": true, "wheel": true, "keydown": true, "keyup": true, "keypress": true, "keyboard": true}
+		if eventID == "" || !validTypes[inputType] {
+			_ = writeJSON(conn, map[string]any{"type": "input_error", "session_id": sessionID, "event_id": eventID, "message": "input event is missing an identifier or has an unsupported type"})
+			continue
+		}
+		if inputType == "keydown" || inputType == "keyup" || inputType == "keypress" || inputType == "keyboard" {
+			if vk, _ := keyboardVirtualKey(strVal(ev["code"]), strVal(ev["key"])); vk == 0 {
+				_ = writeJSON(conn, map[string]any{"type": "input_error", "session_id": sessionID, "event_id": eventID, "message": "keyboard key is not supported by this agent build"})
+				continue
+			}
+		}
 		agentReceivedAt := time.Now().UnixMilli()
 		ev["agent_received_at_ms"] = agentReceivedAt
 		ev["_nw"] = float64(frameW)
 		ev["_nh"] = float64(frameH)
 		ev["_ox"] = float64(originX)
 		ev["_oy"] = float64(originY)
+		keyCode := strVal(ev["code"])
+		if keyCode == "" { keyCode = strVal(ev["key"]) }
+		if strVal(ev["type"]) == "keydown" && keyCode != "" { pressedKeys[keyCode] = map[string]any{"type": "keyup", "key": ev["key"], "code": ev["code"]} }
+		if strVal(ev["type"]) == "keyup" { delete(pressedKeys, keyCode) }
 		applyDesktopInputAt(ev, frameW, frameH, originX, originY)
 		windowsInputAt := time.Now().UnixMilli()
 		timing.set(eventID, windowsInputAt)

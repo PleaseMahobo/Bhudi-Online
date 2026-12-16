@@ -128,14 +128,18 @@ func handleClipboardMessage(sessionID string, envelope map[string]any) map[strin
 			if data == "" {
 				data = strVal(p["data"])
 			}
-			if msgType == "input" || msgType == "" {
+			if msgType == "input" || msgType == "dashboard_message" || msgType == "" {
 				msgType = strVal(p["type"])
 			}
 		}
 	}
 
+	if msgType == "clipboard_set" && len([]byte(data)) > 65536 {
+		return map[string]any{"type": "clipboard_ack", "session_id": sessionID, "request_id": requestID, "status": "error", "message": "clipboard text exceeds 64 KiB", "op": "clipboard_set"}
+	}
 	switch strings.ToLower(msgType) {
 	case "clipboard_set":
+		if requestID == "" { return map[string]any{"type": "clipboard_ack", "session_id": sessionID, "status": "error", "message": "clipboard request_id is required", "op": "clipboard_set"} }
 		err := setClipboardText(data)
 		if err != nil {
 			return map[string]any{
@@ -149,6 +153,7 @@ func handleClipboardMessage(sessionID string, envelope map[string]any) map[strin
 		}
 
 	case "clipboard_get":
+		if requestID == "" { return map[string]any{"type": "clipboard_ack", "session_id": sessionID, "status": "error", "message": "clipboard request_id is required", "op": "clipboard_get"} }
 		text, err := getClipboardText()
 		if err != nil {
 			return map[string]any{
@@ -156,12 +161,16 @@ func handleClipboardMessage(sessionID string, envelope map[string]any) map[strin
 				"status": "error", "message": err.Error(), "op": "clipboard_get",
 			}
 		}
+		if len([]byte(text)) > 65536 {
+			return map[string]any{"type": "clipboard_ack", "session_id": sessionID, "request_id": requestID, "status": "error", "message": "remote clipboard text exceeds 64 KiB", "op": "clipboard_get"}
+		}
 		return map[string]any{
 			"type": "clipboard_data", "session_id": sessionID, "request_id": requestID,
 			"status": "ok", "format": "text", "data": text, "bytes": len(text),
 		}
 
 	case "paste":
+		if requestID == "" { return map[string]any{"type": "clipboard_ack", "session_id": sessionID, "status": "error", "message": "clipboard request_id is required", "op": "paste"} }
 		method := strings.ToLower(strVal(envelope["method"]))
 		if method == "" {
 			if p, ok := envelope["payload"].(map[string]any); ok {
