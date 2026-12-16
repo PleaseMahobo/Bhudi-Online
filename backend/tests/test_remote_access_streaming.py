@@ -151,7 +151,7 @@ def test_terminal_session_relays_dashboard_input_and_agent_output(monkeypatch) -
             agent_ws.send_json({"type": "output", "session_id": session_id, "stream": "stdout", "data": "bhudi-operator"})
             output = dashboard_ws.receive_json()
             assert output["type"] == "output"
-            assert output["data"] == "bhudi\\operator"
+            assert output["data"] == "bhudi-operator"
 
     session_response = client.get(f"/remote-access/sessions/{session_id}")
     assert session_response.status_code == 200
