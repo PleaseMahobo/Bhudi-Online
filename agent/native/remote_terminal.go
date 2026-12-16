@@ -78,14 +78,23 @@ func runTerminalSession(wsURL, sessionID, shellName, cwd, agentToken string) {
 			status = resp.StatusCode
 		}
 		fmt.Printf("[remote-terminal] dial failed status=%d err=%v\n", status, err)
+		// Cannot write to a failed dial; caller already has start result.
 		return
 	}
 	defer conn.Close()
 
+	// Helper: always surface errors to the portal over the socket.
+	sendErr := func(msg string) {
+		fmt.Println("[remote-terminal] error:", msg)
+		_ = writeJSON(conn, map[string]any{
+			"type": "error", "session_id": sessionID, "message": msg,
+		})
+	}
+
 	_ = conn.SetReadDeadline(time.Now().Add(30 * time.Second))
 	_, msg, err := conn.ReadMessage()
 	if err != nil {
-		fmt.Println("[remote-terminal] read attach:", err)
+		sendErr("read attach: " + err.Error())
 		return
 	}
 	fmt.Println("[remote-terminal] attached:", string(msg)[:min(120, len(msg))])
@@ -108,32 +117,33 @@ func runTerminalSession(wsURL, sessionID, shellName, cwd, agentToken string) {
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
-		fmt.Println("[remote-terminal] stdin:", err)
+		sendErr("stdin pipe: " + err.Error())
 		return
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		fmt.Println("[remote-terminal] stdout:", err)
+		sendErr("stdout pipe: " + err.Error())
 		return
 	}
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
-		fmt.Println("[remote-terminal] stderr:", err)
+		sendErr("stderr pipe: " + err.Error())
 		return
 	}
 	if err := cmd.Start(); err != nil {
-		fmt.Println("[remote-terminal] start shell:", err)
-		_ = writeJSON(conn, map[string]any{"type": "error", "session_id": sessionID, "message": err.Error()})
+		sendErr("start shell: " + err.Error())
 		return
 	}
 
-	_ = writeJSON(conn, map[string]any{
+	if err := writeJSON(conn, map[string]any{
 		"type":       "terminal_ready",
 		"session_id": sessionID,
 		"shell":      shellPath,
 		"platform":   runtime.GOOS,
 		"cwd":        cwd,
-	})
+	}); err != nil {
+		fmt.Println("[remote-terminal] write terminal_ready:", err)
+	}
 
 	var wg sync.WaitGroup
 	stop := make(chan struct{})
@@ -184,7 +194,9 @@ func runTerminalSession(wsURL, sessionID, shellName, cwd, agentToken string) {
 					continue
 				}
 				if input, ok := terminalInputText(inner); ok {
-					_, _ = io.WriteString(stdin, input)
+					if _, werr := io.WriteString(stdin, input); werr != nil {
+						sendErr("stdin write: " + werr.Error())
+					}
 					continue
 				}
 				switch strVal(inner["type"]) {
@@ -208,6 +220,13 @@ func runTerminalSession(wsURL, sessionID, shellName, cwd, agentToken string) {
 					return
 				}
 			}
+			// Direct (unwrapped) input forms
+			if input, ok := terminalInputText(message); ok {
+				if _, werr := io.WriteString(stdin, input); werr != nil {
+					sendErr("stdin write: " + werr.Error())
+				}
+				continue
+			}
 			if msgType == "close" {
 				_ = stdin.Close()
 				if cmd.Process != nil {
@@ -220,8 +239,19 @@ func runTerminalSession(wsURL, sessionID, shellName, cwd, agentToken string) {
 
 	<-stop
 	_ = stdin.Close()
-	_ = cmd.Wait()
+	waitErr := cmd.Wait()
 	wg.Wait()
+	if waitErr != nil {
+		_ = writeJSON(conn, map[string]any{
+			"type": "session_closed", "session_id": sessionID,
+			"reason": "shell_exit", "message": waitErr.Error(),
+		})
+	} else {
+		_ = writeJSON(conn, map[string]any{
+			"type": "session_closed", "session_id": sessionID,
+			"reason": "shell_exit",
+		})
+	}
 	fmt.Println("[remote-terminal] session ended", sessionID)
 }
 

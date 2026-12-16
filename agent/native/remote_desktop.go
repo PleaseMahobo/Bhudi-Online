@@ -266,6 +266,11 @@ func runDesktopSession(wsURL, sessionID, sessionMode, displayProtocol string, mo
 			if msgType == "session_attached" || msgType == "input_channel_ready" {
 				continue
 			}
+			// Clipboard may also arrive on the main desktop socket (portal flexibility).
+			if reply := handleClipboardMessage(sessionID, message); reply != nil {
+				_ = writeJSON(conn, reply)
+				continue
+			}
 			if msgType == "close" {
 				return
 			}
@@ -422,17 +427,35 @@ func runDesktopInputChannel(wsURL, sessionID, inputToken, agentToken string, fra
 		if json.Unmarshal(raw, &envelope) != nil {
 			continue
 		}
-		if strVal(envelope["type"]) == "close" {
+		msgType := strVal(envelope["type"])
+		if msgType == "close" {
 			closeSession()
 			return
 		}
-		if strVal(envelope["type"]) != "input" {
+
+		// Clipboard / paste — always produce an ack (no silent failure).
+		if reply := handleClipboardMessage(sessionID, envelope); reply != nil {
+			_ = conn.SetWriteDeadline(time.Now().Add(3 * time.Second))
+			_ = writeJSON(conn, reply)
+			_ = conn.SetWriteDeadline(time.Time{})
+			continue
+		}
+
+		if msgType != "input" {
 			continue
 		}
 		ev, _ := envelope["payload"].(map[string]any)
 		if ev == nil {
 			continue
 		}
+		// Nested clipboard inside input payload
+		if reply := handleClipboardMessage(sessionID, ev); reply != nil {
+			_ = conn.SetWriteDeadline(time.Now().Add(3 * time.Second))
+			_ = writeJSON(conn, reply)
+			_ = conn.SetWriteDeadline(time.Time{})
+			continue
+		}
+
 		eventID := strVal(ev["event_id"])
 		agentReceivedAt := time.Now().UnixMilli()
 		ev["agent_received_at_ms"] = agentReceivedAt
