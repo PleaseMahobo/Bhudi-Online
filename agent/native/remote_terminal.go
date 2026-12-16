@@ -203,11 +203,11 @@ func runTerminalSession(wsURL, sessionID, shellName, cwd, agentToken string) {
 	go pump(stdout, "stdout", &stdoutBytes)
 	go pump(stderr, "stderr", &stderrBytes)
 
-	processDone := make(chan error, 1)
+	// Wait for both output pipes to reach EOF before calling cmd.Wait.
+	// os/exec documents that Wait must not run before StdoutPipe/StderrPipe
+	// reads complete, otherwise trailing output can be lost.
 	go func() {
-		waitErr := cmd.Wait()
-		processDone <- waitErr
-		fmt.Printf("[remote-terminal] session=%s event=shell_exited pid=%d stdout_bytes=%d stderr_bytes=%d err=%v\\n", sessionID, cmd.Process.Pid, stdoutBytes.Load(), stderrBytes.Load(), waitErr)
+		wg.Wait()
 		closeStop()
 	}()
 
@@ -273,17 +273,13 @@ func runTerminalSession(wsURL, sessionID, shellName, cwd, agentToken string) {
 	}()
 
 	<-stop
-	select {
-	case <-processDone:
-		// Shell already exited; the process waiter owns final status.
-	default:
-		_ = stdin.Close()
-		if cmd.Process != nil {
-			_ = cmd.Process.Kill()
-		}
-		<-processDone
+	_ = stdin.Close()
+	if cmd.Process != nil && cmd.ProcessState == nil {
+		_ = cmd.Process.Kill()
 	}
 	wg.Wait()
+	waitErr := cmd.Wait()
+	fmt.Printf("[remote-terminal] session=%s event=shell_exited pid=%d stdout_bytes=%d stderr_bytes=%d err=%v\\n", sessionID, cmd.Process.Pid, stdoutBytes.Load(), stderrBytes.Load(), waitErr)
 	fmt.Printf("[remote-terminal] session=%s event=session_ended stdout_bytes=%d stderr_bytes=%d\\n", sessionID, stdoutBytes.Load(), stderrBytes.Load())
 }
 
