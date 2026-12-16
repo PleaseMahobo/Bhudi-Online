@@ -72,9 +72,10 @@ export default function RemoteAccessConsole() {
     catch { pendingInputsRef.current.delete(eventId); setError('Input send failed; event was not delivered.'); return false; }
   }
   function releasePressedKeys() {
-    const keys = Array.from(pressedKeysRef.current.values());
-    pressedKeysRef.current.clear();
-    for (const item of keys) sendInput({ type: 'keyup', key: item.key, code: item.code, synthetic_release: true });
+    const keys = Array.from(pressedKeysRef.current.entries());
+    for (const [code, item] of keys) {
+      if (sendInput({ type: 'keyup', key: item.key, code: item.code, synthetic_release: true })) pressedKeysRef.current.delete(code);
+    }
   }
   function setClipboardPermission(enabled: boolean) {
     const ws = wsRef.current;
