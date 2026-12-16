@@ -146,6 +146,11 @@ class AgentEnrollmentService:
         # Seat check: supportable only within paid device_limit
         EntitlementService(self.db).assign_supportable_on_enroll(tenant.id, existing)
 
+        # Persist Agent and Device rows before assigning the enrollment-token
+        # foreign key. Without this flush, SQLAlchemy may issue the token UPDATE
+        # before the referenced Agent INSERT, violating agent_enrollment_tokens_agent_id_fkey.
+        self.db.flush()
+
         if enrollment.agent_id is None:
             enrollment.agent_id = existing.id
         self.db.add(enrollment)
