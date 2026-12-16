@@ -433,7 +433,7 @@ class RemoteSessionManager:
                 state.metadata["agent_capabilities"] = [value for value in capabilities if isinstance(value, str)][:32]
         elif event_type == "session_closed":
             state.status = "closed"
-        if event_type == "input_ack":
+        if event_type in {"input_ack", "input_error"}:
             dead: list[WebSocket] = []
             for websocket in state.dashboard_input_connections:
                 try:
