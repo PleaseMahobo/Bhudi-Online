@@ -5,7 +5,7 @@ import uuid
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
+from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.api.v1.endpoints import remote_access
@@ -95,7 +95,15 @@ def _build_client() -> TestClient:
     return client
 
 
-def test_terminal_session_relays_dashboard_input_and_agent_output() -> None:
+def test_terminal_session_relays_dashboard_input_and_agent_output(monkeypatch) -> None:
+    closed_sessions: list[Session] = []
+    original_close = Session.close
+
+    def tracking_close(db: Session) -> None:
+        closed_sessions.append(db)
+        original_close(db)
+
+    monkeypatch.setattr(Session, "close", tracking_close)
     client = _build_client()
     queue_response = client.post(
         "/remote-access/terminal",
@@ -108,8 +116,11 @@ def test_terminal_session_relays_dashboard_input_and_agent_output() -> None:
     assert queue_response.status_code == 201
     payload = queue_response.json()
     session_id = payload["session_id"]
+    closes_before_streams = len(closed_sessions)
 
     with client.websocket_connect(f"/remote-access/sessions/{session_id}/dashboard") as dashboard_ws:
+        assert len(closed_sessions) > closes_before_streams
+        closes_after_dashboard_auth = len(closed_sessions)
         initial = dashboard_ws.receive_json()
         assert initial["type"] == "session_state"
 
@@ -117,6 +128,7 @@ def test_terminal_session_relays_dashboard_input_and_agent_output() -> None:
             f"/remote-access/sessions/{session_id}/agent/{TEST_AGENT_ID}",
             headers={"Authorization": f"Bearer {TEST_AGENT_TOKEN}"},
         ) as agent_ws:
+            assert len(closed_sessions) > closes_after_dashboard_auth
             attached = agent_ws.receive_json()
             assert attached["type"] == "session_attached"
 
