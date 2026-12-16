@@ -210,6 +210,16 @@ def test_authenticated_input_channel_is_separate_and_timestamped() -> None:
                     assert ack["event_id"] == "input-test-1"
                     assert ack["windows_input_at_ms"] == 1011
 
+                    input_agent_ws.send_json({
+                        "type": "input_error",
+                        "session_id": session_id,
+                        "event_id": "input-test-2",
+                        "message": "unsupported key",
+                    })
+                    failure = input_dashboard_ws.receive_json()
+                    assert failure["type"] == "input_error"
+                    assert failure["event_id"] == "input-test-2"
+
 
 def test_input_channel_rejects_invalid_session_credential() -> None:
     client = _build_client()
