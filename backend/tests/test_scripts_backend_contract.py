@@ -269,6 +269,8 @@ def test_bulk_and_scheduled_scripts_dispatch_to_authorized_agent(monkeypatch):
     schedule.next_run_at = datetime(2000, 1, 1)
     db.add(schedule)
     db.commit()
+    assert schedule.enabled is True
+    assert schedule.next_run_at <= datetime.now()
     db.close()
 
     monkeypatch.setattr(worker_module, "SessionLocal", session_factory)
