@@ -103,8 +103,9 @@ class ScriptAutomationWorker:
                     continue
                 for raw_id in schedule.target_device_ids or []:
                     try:
+                        device_uuid = uuid.UUID(str(raw_id))
                         device = db.scalar(select(Device).where(
-                            Device.id == raw_id, Device.tenant_id == schedule.tenant_id
+                            Device.id == device_uuid, Device.tenant_id == schedule.tenant_id
                         ))
                         if device is None:
                             logger.warning("Scheduled script target missing schedule=%s device=%s", schedule.id, raw_id)
