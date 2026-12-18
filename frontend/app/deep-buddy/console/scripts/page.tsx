@@ -207,7 +207,7 @@ export default function ScriptsPage() {
         <div>
           <h1 className="text-xl font-semibold text-slate-900">Scripts & Automation</h1>
           <p className="mt-1 max-w-3xl text-sm text-slate-600">
-            Prepare a PowerShell, Bash, SH, Python, or CMD script, target an enrolled endpoint, and track execution through the Bhudi agent command queue.
+            Prepare a PowerShell, Bash, SH, or Python script, target an enrolled endpoint, and track execution through the Bhudi agent command queue.
           </p>
         </div>
         <button type="button" onClick={() => { void loadDevices(); if (deviceId) void loadHistory(deviceId); }}
@@ -244,7 +244,7 @@ export default function ScriptsPage() {
             <select value={shell} onChange={(event) => setShell(event.target.value)}
               className="mt-1.5 h-10 w-full rounded-lg border border-slate-200 bg-white px-3">
               <option value="powershell">PowerShell</option><option value="bash">Bash</option><option value="sh">SH</option>
-              <option value="python">Python</option><option value="cmd">Windows CMD</option>
+              <option value="python">Python</option>
             </select>
           </label>
           <label className="text-sm font-medium text-slate-700">
