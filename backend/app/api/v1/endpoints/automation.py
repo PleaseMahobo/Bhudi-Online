@@ -130,7 +130,6 @@ def run_automation(
             created_by=user.id,
             name=payload.script_name.strip(),
             description="runtime automation script",
-            is_active=True,
             shell=shell,
             content=content,
             is_active=True,
