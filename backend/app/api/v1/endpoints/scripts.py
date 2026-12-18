@@ -171,7 +171,7 @@ def create_script(payload: ScriptCreate, db: Session = Depends(get_db),
     tenant_id = _tenant_id(user)
     script = Script(
         tenant_id=tenant_id, name=payload.name.strip(), description=payload.description,
-        shell=payload.shell, content=payload.content, created_by=user.id,
+        shell=payload.shell, content=payload.content, created_by=user.id, is_active=True,
     )
     db.add(script)
     db.commit()
