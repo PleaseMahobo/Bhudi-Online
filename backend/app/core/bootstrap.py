@@ -34,6 +34,7 @@ from app.models.incident import Incident
 from app.models.response_action import ResponseAction
 from app.models.script import Script
 from app.models.script_task import ScriptTask
+from app.models.script_schedule import ScriptSchedule
 from app.models.permission import Permission
 from app.models.refresh_token import RefreshToken
 from app.models.role import Role
@@ -90,6 +91,7 @@ def _bootstrap_metadata_for_engine() -> MetaData:
             ResponseAction,
             Script,
             ScriptTask,
+            ScriptSchedule,
             ServiceTicket,
             TicketAssetLink,
             TicketWorkNote,
