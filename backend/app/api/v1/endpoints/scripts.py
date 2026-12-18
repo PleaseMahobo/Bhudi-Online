@@ -261,6 +261,20 @@ def set_schedule(schedule_id: uuid.UUID, enabled: bool,
     return {"id": str(row.id), "enabled": row.enabled}
 
 
+@router.delete("/schedules/{schedule_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_schedule(schedule_id: uuid.UUID, db: Session = Depends(get_db),
+                    user: User = Depends(require_mfa_for_actions)):
+    row = db.scalar(select(ScriptSchedule).where(
+        ScriptSchedule.id == schedule_id,
+        ScriptSchedule.tenant_id == _tenant_id(user),
+    ))
+    if row is None:
+        raise HTTPException(status_code=404, detail="Schedule not found")
+    db.delete(row)
+    db.commit()
+    return None
+
+
 @router.get("/tasks/{task_id}")
 def get_script_task(task_id: str, db: Session = Depends(get_db),
                     user: User = Depends(get_current_user)):
