@@ -13,6 +13,10 @@ from app.core.access_tiers import require_mfa_for_actions
 from app.core.dependencies import get_current_user
 from app.database.session import get_db
 from app.models.script import Script
+from app.models.action import Action
+from app.models.automation_log import AutomationLog
+from app.models.incident import Incident
+from app.models.response_action import ResponseAction
 from app.models.agent_command import AgentCommand
 from app.models.script_schedule import ScriptSchedule
 from app.models.script_task import ScriptTask
@@ -432,6 +436,16 @@ def run_automation_compat(
     except ValueError as exc:
         db.rollback()
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    incident = None
+    if payload.incident_id is not None:
+        incident = db.scalar(select(Incident).where(
+            Incident.id == str(payload.incident_id),
+            Incident.device_id == str(device.id),
+            Incident.tenant_id == str(device.tenant_id),
+        ))
+        if incident is None:
+            raise HTTPException(status_code=404, detail="Incident not found for this device")
+
     task = ScriptTask(
         script_id=script.id,
         device_id=device.id,
@@ -450,16 +464,39 @@ def run_automation_compat(
         idempotency_key=str(uuid.uuid4()),
     )
     db.add(task)
+    db.flush()
+    action = Action(
+        device_id=str(device.id), tenant_id=str(device.tenant_id),
+        type="automation.run",
+        payload={"script_id": str(script.id), "task_id": str(task.id), "command_id": str(command.id)},
+        status="queued", result="queued",
+    )
+    db.add(action)
+    response_action = None
+    if incident is not None:
+        response_action = ResponseAction(
+            incident_id=str(incident.id), device_id=str(device.id),
+            tenant_id=str(device.tenant_id),
+            action=payload.response_action or "automation.run",
+            status="queued", initiated_by=str(user.id),
+        )
+        db.add(response_action)
+    db.add(AutomationLog(
+        incident_id=str(incident.id) if incident is not None else None,
+        action="automation.run", result="queued",
+    ))
     db.commit()
     db.refresh(task)
+    data = {
+        "script_id": script.id, "task_id": str(task.id),
+        "command_id": str(command.id), "device_id": str(device.id),
+        "agent_id": str(agent.id), "action_id": str(action.id),
+    }
+    if response_action is not None:
+        db.refresh(response_action)
+        data["response_action_id"] = str(response_action.id)
     return {
         "status": "queued",
         "message": "Automation dispatched to the authorized endpoint command queue",
-        "data": {
-            "script_id": script.id,
-            "task_id": str(task.id),
-            "command_id": str(command.id),
-            "device_id": str(device.id),
-            "agent_id": str(agent.id),
-        },
+        "data": data,
     }
