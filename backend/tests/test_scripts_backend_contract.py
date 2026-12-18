@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import uuid
+
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
@@ -25,7 +27,7 @@ def _client_for_tenant():
     )
     _bootstrap_metadata_for_engine().create_all(bind=engine)
     db = session_factory()
-    tenant = Tenant(name="Scripts test tenant")
+    tenant = Tenant(id=uuid.uuid4(), name="Scripts test tenant")
     db.add(tenant)
     db.flush()
     user = User(
@@ -72,7 +74,7 @@ def test_saved_scripts_are_tenant_scoped_and_editable():
 
     # A script owned by another tenant must not be readable or editable.
     db = session_factory()
-    other_tenant = Tenant(name="Other tenant")
+    other_tenant = Tenant(id=uuid.uuid4(), name="Other tenant")
     db.add(other_tenant)
     db.flush()
     from app.models.script import Script
