@@ -247,7 +247,7 @@ def test_bulk_and_scheduled_scripts_dispatch_to_authorized_agent(monkeypatch):
     assert any(item["command_id"] == str(retry_command_id) for item in retry_pending.json()["commands"])
     retry_success = client.post(
         f"/runtime/agents/{agent_id}/commands/{retry_command_id}/result",
-        params={"agent_token": agent_token},
+        params={"agent_token": agent_tokens[str(agent_id)]},
         json={"exit_code": 0, "stdout": "retry succeeded", "stderr": ""},
     )
     assert retry_success.status_code == 200, retry_success.text
