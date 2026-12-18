@@ -415,15 +415,6 @@ def run_automation_compat(
         ))
         if incident is None:
             raise HTTPException(status_code=404, detail="Incident not found for this device")
-    incident = None
-    if payload.incident_id is not None:
-        incident = db.scalar(select(Incident).where(
-            Incident.id == str(payload.incident_id),
-            Incident.device_id == str(device.id),
-            Incident.tenant_id == str(device.tenant_id),
-        ))
-        if incident is None:
-            raise HTTPException(status_code=404, detail="Incident not found for this device")
     script = Script(
         tenant_id=device.tenant_id,
         organization_id=device.organization_id,
