@@ -177,7 +177,14 @@ export default function RemoteAccessConsole() {
   function stopSession() { releasePressedKeys(); setClipboardEnabled(false); setRemoteClipboardText(null); inputWsRef.current?.close(); inputWsRef.current = null; wsRef.current?.close(); wsRef.current = null; setSessionId(null); setStatus('Disconnected'); setHasFrame(false); setInputLatencyMs(null); pendingInputsRef.current.clear(); frameBusyRef.current = false; }
   function sendTerm() { const cmd = termInput.trim(); if (!cmd) return; sendInput({ type: 'command', command: cmd }); setTermLog((prev) => prev + `\n> ${cmd}\n`); setTermInput(''); }
   function canvasCoords(e: React.MouseEvent<HTMLCanvasElement>) { const canvas = canvasRef.current; if (!canvas) return { x: 0, y: 0 }; const rect = canvas.getBoundingClientRect(); if (rect.width <= 0 || rect.height <= 0) return { x: 0, y: 0 }; const localX = Math.max(0, Math.min(rect.width, e.clientX - rect.left)); const localY = Math.max(0, Math.min(rect.height, e.clientY - rect.top)); return { x: Number((localX / rect.width).toFixed(6)), y: Number((localY / rect.height).toFixed(6)) }; }
-  function onCanvasMouseDown(e: React.MouseEvent<HTMLCanvasElement>) { e.preventDefault(); const { x, y } = canvasCoords(e); sendInput({ type: 'mousedown', x, y, button: mouseButtonName(e.button) }); }
+  function onCanvasMouseDown(e: React.MouseEvent<HTMLCanvasElement>) {
+    // preventDefault() suppresses the browser's normal focus-on-mousedown behaviour.
+    // Explicitly focus the canvas so its keydown/keyup handlers receive remote input.
+    e.currentTarget.focus({ preventScroll: true });
+    e.preventDefault();
+    const { x, y } = canvasCoords(e);
+    sendInput({ type: 'mousedown', x, y, button: mouseButtonName(e.button) });
+  }
   function onCanvasMouseUp(e: React.MouseEvent<HTMLCanvasElement>) { e.preventDefault(); const { x, y } = canvasCoords(e); sendInput({ type: 'mouseup', x, y, button: mouseButtonName(e.button) }); }
   function onCanvasMouseMove(e: React.MouseEvent<HTMLCanvasElement>) { const now = Date.now(); if (now - lastMouseSentRef.current < 33) return; lastMouseSentRef.current = now; const { x, y } = canvasCoords(e); sendInput({ type: 'mousemove', x, y }); }
   function onCanvasWheel(e: React.WheelEvent<HTMLCanvasElement>) { e.preventDefault(); const { x, y } = canvasCoords(e); sendInput({ type: 'wheel', x, y, delta_x: e.deltaX, delta_y: e.deltaY }); }
