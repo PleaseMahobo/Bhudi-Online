@@ -19,6 +19,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unsafe"
 
 	"github.com/getlantern/systray"
 )
@@ -28,7 +29,6 @@ var pageHTML string
 
 const appName = "Bhudi Support"
 
-// Offline Windows notification-area branding: steel shield with blue and green arrows.
 const trayIconBase64 = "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"
 
 type identity struct {
@@ -67,14 +67,17 @@ func main() {
 	c, err := loadClient()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, appName+":", err)
+		messageBox(appName, "Cannot start: "+err.Error())
 		os.Exit(1)
 	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, appName+": listen:", err)
+		messageBox(appName, "Cannot listen on localhost: "+err.Error())
 		os.Exit(1)
 	}
 	c.baseURL = "http://" + ln.Addr().String()
+	_ = os.WriteFile(filepath.Join(dataDir(), "last-support-url.txt"), []byte(c.baseURL+"/?session="+c.session+"\n"), 0600)
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", c.page)
 	mux.HandleFunc("/api/tickets", c.ticketAPI)
@@ -87,13 +90,8 @@ func main() {
 	})
 }
 
-func lockPath() string {
-	return filepath.Join(dataDir(), "support-client.lock")
-}
-
-func removeLock() {
-	_ = os.Remove(lockPath())
-}
+func lockPath() string { return filepath.Join(dataDir(), "support-client.lock") }
+func removeLock()      { _ = os.Remove(lockPath()) }
 
 func processAlive(pid int) bool {
 	if pid <= 0 {
@@ -106,14 +104,6 @@ func processAlive(pid int) bool {
 		}
 		return p.Signal(syscall.Signal(0)) == nil
 	}
-	// On Windows, OpenProcess succeeds if the PID exists.
-	p, err := os.FindProcess(pid)
-	if err != nil || p == nil {
-		return false
-	}
-	// FindProcess always succeeds on Windows; try a zero-signal equivalent via tasklist is heavy.
-	// Prefer: if lock is older than 24h treat as dead; if PID file is ours, assume alive only if Start was recent.
-	// Use kernel32 OpenProcess via syscall for a real check.
 	kernel32 := syscall.NewLazyDLL("kernel32.dll")
 	openProcess := kernel32.NewProc("OpenProcess")
 	closeHandle := kernel32.NewProc("CloseHandle")
@@ -137,7 +127,6 @@ func alreadyRunning() bool {
 		_ = f.Close()
 		return false
 	}
-	// Lock exists — recover if owner process is gone or lock is very old.
 	b, readErr := os.ReadFile(lock)
 	if readErr == nil {
 		pid, _ := strconv.Atoi(strings.TrimSpace(string(b)))
@@ -205,6 +194,50 @@ func dataDir() string {
 	return filepath.Join(b, "Bhudi", "Agent")
 }
 
+func messageBox(title, text string) {
+	if runtime.GOOS != "windows" {
+		return
+	}
+	user32 := syscall.NewLazyDLL("user32.dll")
+	proc := user32.NewProc("MessageBoxW")
+	_, _, _ = proc.Call(0,
+		uintptr(unsafe.Pointer(syscall.StringToUTF16Ptr(text))),
+		uintptr(unsafe.Pointer(syscall.StringToUTF16Ptr(title))),
+		0x00000040, // MB_ICONINFORMATION
+	)
+}
+
+func shellOpenURL(target string) error {
+	if runtime.GOOS != "windows" {
+		return exec.Command("xdg-open", target).Start()
+	}
+	shell32 := syscall.NewLazyDLL("shell32.dll")
+	proc := shell32.NewProc("ShellExecuteW")
+	ret, _, callErr := proc.Call(
+		0,
+		uintptr(unsafe.Pointer(syscall.StringToUTF16Ptr("open"))),
+		uintptr(unsafe.Pointer(syscall.StringToUTF16Ptr(target))),
+		0,
+		0,
+		1, // SW_SHOWNORMAL
+	)
+	// ShellExecute returns > 32 on success.
+	if ret > 32 {
+		return nil
+	}
+	// Fallbacks
+	if err := exec.Command("cmd", "/c", "start", target).Start(); err == nil {
+		return nil
+	}
+	if err := exec.Command("rundll32", "url.dll,FileProtocolHandler", target).Start(); err == nil {
+		return nil
+	}
+	if callErr != nil {
+		return fmt.Errorf("ShellExecute failed (%d): %v", ret, callErr)
+	}
+	return fmt.Errorf("ShellExecute failed with code %d", ret)
+}
+
 func (c *client) ready() {
 	if icon, err := base64.StdEncoding.DecodeString(trayIconBase64); err == nil {
 		systray.SetIcon(icon)
@@ -218,6 +251,15 @@ func (c *client) ready() {
 	statusItem.Disable()
 	systray.AddSeparator()
 	quit := systray.AddMenuItem("Exit", "Exit Bhudi Support")
+
+	// Left-click on the tray icon also opens the ticket form (Windows).
+	systray.SetOnClick(func(menu systray.IMenu) {
+		_ = menu
+		if err := c.open(""); err != nil {
+			messageBox(appName, "Could not open ticket window:\n"+err.Error()+"\n\nURL is saved in %ProgramData%\\Bhudi\\Agent\\last-support-url.txt")
+		}
+	})
+
 	go func() {
 		for {
 			c.mu.Lock()
@@ -225,7 +267,7 @@ func (c *client) ready() {
 			c.mu.Unlock()
 			if on {
 				statusItem.SetTitle("Status: connected")
-				systray.SetTooltip("Bhudi Support — connected")
+				systray.SetTooltip("Bhudi Support — connected (click to open ticket)")
 			} else {
 				statusItem.SetTitle("Status: offline / unreachable")
 				systray.SetTooltip("Bhudi Support — offline")
@@ -239,10 +281,12 @@ func (c *client) ready() {
 			case <-open.ClickedCh:
 				if err := c.open(""); err != nil {
 					fmt.Println(appName+": open ticket UI:", err)
+					messageBox(appName, "Could not open ticket window:\n"+err.Error())
 				}
 			case <-tickets.ClickedCh:
 				if err := c.open("#tickets"); err != nil {
 					fmt.Println(appName+": open tickets UI:", err)
+					messageBox(appName, "Could not open tickets window:\n"+err.Error())
 				}
 			case <-quit.ClickedCh:
 				systray.Quit()
@@ -254,19 +298,8 @@ func (c *client) ready() {
 
 func (c *client) open(hash string) error {
 	target := c.baseURL + "/?session=" + url.QueryEscape(c.session) + hash
-	if runtime.GOOS == "windows" {
-		// cmd /c start is more reliable than rundll32 for http://127.0.0.1 URLs.
-		cmd := exec.Command("cmd", "/c", "start", "", target)
-		cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
-		if err := cmd.Start(); err == nil {
-			return nil
-		}
-		if err := exec.Command("rundll32", "url.dll,FileProtocolHandler", target).Start(); err == nil {
-			return nil
-		}
-		return exec.Command("explorer", target).Start()
-	}
-	return exec.Command("xdg-open", target).Start()
+	_ = os.WriteFile(filepath.Join(dataDir(), "last-support-url.txt"), []byte(target+"\n"), 0600)
+	return shellOpenURL(target)
 }
 
 func (c *client) probeLoop() {
