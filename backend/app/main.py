@@ -102,6 +102,12 @@ async def startup_event():
             print("[startup] report schedule worker started (daily device health + scheduled reports)")
         except Exception as e:
             print(f"[startup] report_schedule_worker skipped: {e}")
+        try:
+            from app.workers.script_automation_worker import script_automation_worker
+            script_automation_worker.start()
+            print("[startup] script automation scheduler started")
+        except Exception as e:
+            print(f"[startup] script automation scheduler skipped: {e}")
 
 
 @app.on_event("shutdown")
@@ -132,6 +138,12 @@ async def shutdown_event():
         report_schedule_worker.stop()
     except Exception:
         pass
+    try:
+        from app.workers.script_automation_worker import script_automation_worker
+        script_automation_worker.stop()
+    except Exception:
+        pass
+
 
 
 @app.get("/health", tags=["Health"])

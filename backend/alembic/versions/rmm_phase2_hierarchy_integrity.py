@@ -14,7 +14,7 @@ import sqlalchemy as sa
 from sqlalchemy.dialects import postgresql
 
 revision: str = "rmm_phase2_hierarchy_integrity"
-down_revision: Union[str, Sequence[str], None] = "rmm_phase2b_widen_alembic_version"
+down_revision: Union[str, Sequence[str], None] = ("rmm_phase2b_widen_alembic_version", "n8o9p0q1r2s3")
 branch_labels = None
 depends_on = None
 

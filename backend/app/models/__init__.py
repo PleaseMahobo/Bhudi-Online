@@ -49,6 +49,7 @@ from .reporting import ReportDefinition, ReportRun, ReportSchedule, ReportTempla
 from .response_action import ResponseAction
 from .script import Script
 from .script_task import ScriptTask
+from .script_schedule import ScriptSchedule
 from .software_deployment import DeploymentEvent, DeploymentJob, DeploymentTarget, SoftwarePackage
 from .telemetry import Telemetry
 from .tenant import Tenant

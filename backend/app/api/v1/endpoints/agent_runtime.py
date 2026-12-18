@@ -8,13 +8,16 @@ from fastapi import APIRouter, Depends, Header, HTTPException, WebSocket, WebSoc
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from app.core.access_tiers import require_mfa_for_actions
+from app.core.dependencies import get_current_user
 from app.database.session import get_db
 from app.models.agent import Agent
+from app.models.agent_command import AgentCommand
 from app.models.device import Device
 from app.models.user import User
 from app.state import device_state
 from app.services.remote_session_manager import remote_session_manager
 from app.services.agent_dispatcher import AgentDispatcher
+from app.services.device_access_service import DeviceAccessService
 from app.services.agent_enrollment_service import AgentEnrollmentService
 router = APIRouter(prefix="/runtime")
 _agents: dict[str, dict[str, Any]] = {}
