@@ -363,9 +363,6 @@ def get_script_task(task_id: str, db: Session = Depends(get_db),
 
 # Backward-compatible automation endpoint. This replaces the legacy route that
 # fabricated tenant_id from device_id and only wrote an Action without dispatch.
-from pydantic import ConfigDict
-
-
 class AutomationRunRequest(BaseModel):
     device_id: uuid.UUID
     script_name: str = Field(min_length=1, max_length=255)
@@ -437,8 +434,8 @@ def run_automation_compat(
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     task = ScriptTask(
         script_id=script.id,
-        device_id=str(device.id),
-        tenant_id=str(device.tenant_id),
+        device_id=device.id,
+        tenant_id=device.tenant_id,
         status="queued",
         parameters={
             **(payload.parameters or {}),
