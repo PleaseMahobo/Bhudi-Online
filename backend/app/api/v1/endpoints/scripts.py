@@ -276,3 +276,104 @@ def get_script_task(task_id: str, db: Session = Depends(get_db),
             "exit_code": task.exit_code, "stdout": task.output,
             "stderr": task.error_output, "created_at": task.created_at,
             "started_at": task.started_at, "completed_at": task.completed_at}
+
+
+# Backward-compatible automation endpoint. This replaces the legacy route that
+# fabricated tenant_id from device_id and only wrote an Action without dispatch.
+from pydantic import ConfigDict
+
+
+class AutomationRunRequest(BaseModel):
+    device_id: uuid.UUID
+    script_name: str = Field(min_length=1, max_length=255)
+    shell: str = "powershell"
+    content: str = Field(min_length=1, max_length=100000)
+    parameters: dict[str, Any] | None = None
+    incident_id: uuid.UUID | None = None
+    response_action: str | None = None
+
+    @field_validator("shell")
+    @classmethod
+    def automation_shell(cls, value: str) -> str:
+        return validate_shell(value)
+
+    @field_validator("content")
+    @classmethod
+    def automation_content(cls, value: str) -> str:
+        return validate_script_content(value)
+
+
+automation_router = APIRouter(prefix="/automation", tags=["automation"])
+
+
+@automation_router.post("/run", status_code=status.HTTP_202_ACCEPTED)
+def run_automation_compat(
+    payload: AutomationRunRequest,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_mfa_for_actions),
+):
+    access = DeviceAccessService(db)
+    device = access.get_device(user, payload.device_id)
+    agent = access.get_agent_for_device(device)
+    script = Script(
+        tenant_id=device.tenant_id,
+        organization_id=device.organization_id,
+        site_id=device.site_id,
+        created_by=user.id,
+        name=payload.script_name.strip(),
+        description="Ad-hoc automation execution",
+        shell=payload.shell,
+        content=payload.content,
+    )
+    db.add(script)
+    db.flush()
+    dispatcher = AgentDispatcher(db)
+    try:
+        command = dispatcher.queue_command(
+            agent_id=agent.id,
+            command_type="remote_script",
+            payload={
+                "script": payload.content,
+                "interpreter": payload.shell,
+                "timeout_seconds": 300,
+                "script_name": payload.script_name.strip(),
+                "parameters": payload.parameters or {},
+            },
+            requested_by=user.id,
+            priority=90,
+            timeout_seconds=300,
+        )
+    except ValueError as exc:
+        db.rollback()
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    task = ScriptTask(
+        script_id=script.id,
+        device_id=str(device.id),
+        tenant_id=str(device.tenant_id),
+        status="queued",
+        parameters={
+            **(payload.parameters or {}),
+            "incident_id": str(payload.incident_id) if payload.incident_id else None,
+            "response_action": payload.response_action,
+            "interpreter": payload.shell,
+        },
+        agent_command_id=command.id,
+        requested_by=user.id,
+        attempt_count=1,
+        max_retries=1,
+        idempotency_key=str(uuid.uuid4()),
+    )
+    db.add(task)
+    db.commit()
+    db.refresh(task)
+    return {
+        "status": "queued",
+        "message": "Automation dispatched to the authorized endpoint command queue",
+        "data": {
+            "script_id": script.id,
+            "task_id": str(task.id),
+            "command_id": str(command.id),
+            "device_id": str(device.id),
+            "agent_id": str(agent.id),
+        },
+    }
