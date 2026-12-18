@@ -135,6 +135,16 @@ def _queue_for_device(
     if device.tenant_id != script.tenant_id:
         raise HTTPException(status_code=404, detail="Script not found for this device tenant")
     agent = access.get_agent_for_device(device)
+    incident = None
+    if payload.incident_id is not None:
+        incident = db.scalar(select(Incident).where(
+            Incident.id == str(payload.incident_id),
+            Incident.device_id == str(device.id),
+            Incident.tenant_id == str(device.tenant_id),
+        ))
+        if incident is None:
+            raise HTTPException(status_code=404, detail="Incident not found for this device")
+
     dispatcher = AgentDispatcher(db)
     try:
         command = dispatcher.queue_command(
@@ -436,16 +446,6 @@ def run_automation_compat(
     except ValueError as exc:
         db.rollback()
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    incident = None
-    if payload.incident_id is not None:
-        incident = db.scalar(select(Incident).where(
-            Incident.id == str(payload.incident_id),
-            Incident.device_id == str(device.id),
-            Incident.tenant_id == str(device.tenant_id),
-        ))
-        if incident is None:
-            raise HTTPException(status_code=404, detail="Incident not found for this device")
-
     task = ScriptTask(
         script_id=script.id,
         device_id=device.id,
