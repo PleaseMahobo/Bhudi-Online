@@ -331,18 +331,24 @@ class AutomationRunRequest(BaseModel):
     @field_validator("shell")
     @classmethod
     def automation_shell(cls, value: str) -> str:
-        return validate_shell(value)
+        try:
+            return validate_shell(value)
+        except ScriptExecutionError as exc:
+            raise ValueError(str(exc)) from exc
 
     @field_validator("content")
     @classmethod
     def automation_content(cls, value: str) -> str:
-        return validate_script_content(value)
+        try:
+            return validate_script_content(value)
+        except ScriptExecutionError as exc:
+            raise ValueError(str(exc)) from exc
 
 
 automation_router = APIRouter(prefix="/automation", tags=["automation"])
 
 
-@automation_router.post("/run", status_code=status.HTTP_202_ACCEPTED)
+@automation_router.post("/run")
 def run_automation_compat(
     payload: AutomationRunRequest,
     db: Session = Depends(get_db),
