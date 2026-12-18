@@ -159,6 +159,7 @@ def run_automation(
             idempotency_key=str(uuid4()),
         )
         db.add(task)
+        db.flush()
 
         action = Action(
             device_id=str(device.id),
