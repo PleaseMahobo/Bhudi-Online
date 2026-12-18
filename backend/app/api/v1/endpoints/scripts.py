@@ -431,6 +431,7 @@ def run_automation_compat(
         created_by=user.id,
         name=payload.script_name.strip(),
         description="Ad-hoc automation execution",
+        is_active=True,
         shell=payload.shell,
         content=payload.content,
     )
