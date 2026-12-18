@@ -348,7 +348,7 @@ def script_command_result(agent_id: uuid.UUID, command_id: uuid.UUID,
 def get_script_task(task_id: str, db: Session = Depends(get_db),
                     user: User = Depends(get_current_user)):
     task = db.scalar(select(ScriptTask).where(
-        ScriptTask.id == task_id, ScriptTask.tenant_id == _tenant_id(user)
+        ScriptTask.id == task_id, ScriptTask.tenant_id.in_(_authorized_tenants(db, user))
     ))
     if task is None:
         raise HTTPException(status_code=404, detail="Script task not found")
