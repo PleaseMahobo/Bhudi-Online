@@ -48,6 +48,7 @@ def _client_for_tenant():
 
     app = FastAPI()
     app.include_router(scripts.router, prefix="/api/v1")
+    app.include_router(scripts.automation_router, prefix="/api/v1")
     app.dependency_overrides[get_db] = override_db
     app.dependency_overrides[get_current_user] = lambda: user
     app.dependency_overrides[require_mfa_for_actions] = lambda: user
@@ -174,6 +175,20 @@ def test_bulk_and_scheduled_scripts_dispatch_to_authorized_agent(monkeypatch):
     assert result.json()["status"] == "success"
     assert result.json()["stdout"] == "bhudi-script-ci"
     assert result.json()["exit_code"] == 0
+
+    compat = client.post("/api/v1/automation/run", json={
+        "device_id": str(device_id), "script_name": "Legacy automation compatibility",
+        "shell": "powershell", "content": "Write-Output 'automation-compat'",
+    })
+    assert compat.status_code == 202, compat.text
+    compat_data = compat.json()["data"]
+    db = session_factory()
+    compat_command = db.get(AgentCommand, uuid.UUID(compat_data["command_id"]))
+    assert compat_command is not None
+    assert compat_command.agent_id == agent_id
+    assert compat_command.command_type == "remote_script"
+    assert compat_command.payload["script"] == "Write-Output 'automation-compat'"
+    db.close()
 
     run_at = datetime.now(timezone.utc) + timedelta(minutes=5)
     scheduled = client.post(f"/api/v1/scripts/{script_id}/schedules", json={
