@@ -299,7 +299,7 @@ def test_bulk_and_scheduled_scripts_dispatch_to_authorized_agent(monkeypatch):
     assert any(item["command_id"] == str(scheduled_command_id) for item in scheduled_pending.json()["commands"])
     scheduled_result = client.post(
         f"/runtime/agents/{agent_id}/commands/{scheduled_command_id}/result",
-        params={"agent_token": agent_token},
+        params={"agent_token": agent_tokens[str(agent_id)]},
         json={"exit_code": 0, "stdout": "scheduled-script-ci", "stderr": ""},
     )
     assert scheduled_result.status_code == 200, scheduled_result.text
