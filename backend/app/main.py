@@ -143,11 +143,7 @@ async def shutdown_event():
         script_automation_worker.stop()
     except Exception:
         pass
-    try:
-        from app.workers.script_automation_worker import script_automation_worker
-        script_automation_worker.stop()
-    except Exception:
-        pass
+
 
 
 @app.get("/health", tags=["Health"])
