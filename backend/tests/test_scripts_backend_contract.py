@@ -49,6 +49,7 @@ def _client_for_tenant():
     app = FastAPI()
     app.include_router(scripts.router, prefix="/api/v1")
     app.include_router(scripts.automation_router, prefix="/api/v1")
+    app.include_router(agent_runtime.router)
     app.dependency_overrides[get_db] = override_db
     app.dependency_overrides[get_current_user] = lambda: user
     app.dependency_overrides[require_mfa_for_actions] = lambda: user
@@ -114,7 +115,7 @@ from app.models.device import Device
 from app.models.script import Script
 from app.models.script_schedule import ScriptSchedule
 from app.models.script_task import ScriptTask
-from app.services.agent_dispatcher import AgentDispatcher
+from app.api.v1.endpoints import agent_runtime
 from app.workers import script_automation_worker as worker_module
 
 
@@ -143,6 +144,13 @@ def _authorized_endpoint(session_factory, tenant):
 def test_bulk_and_scheduled_scripts_dispatch_to_authorized_agent(monkeypatch):
     client, session_factory, user, tenant = _client_for_tenant()
     device_id, agent_id = _authorized_endpoint(session_factory, tenant)
+    agent_token = "ci-script-agent-token"
+    monkeypatch.setitem(agent_runtime._agents, str(agent_id), {
+        "agent_id": str(agent_id), "agent_token": agent_token,
+        "hostname": "scripts-ci-endpoint", "platform": "windows",
+        "status": "online", "commands_completed": 0, "commands_failed": 0,
+    })
+    monkeypatch.setitem(agent_runtime._commands, str(agent_id), [])
 
     created = client.post("/api/v1/scripts", json={
         "name": "CI endpoint check", "shell": "powershell",
@@ -165,10 +173,19 @@ def test_bulk_and_scheduled_scripts_dispatch_to_authorized_agent(monkeypatch):
     assert command is not None
     assert command.command_type == "remote_script"
     assert command.payload["script"] == "Write-Output 'bhudi-script-ci'"
-    AgentDispatcher(db).mark_completed(bulk_command_id, {
-        "exit_code": 0, "stdout": "bhudi-script-ci", "stderr": "",
-    })
     db.close()
+    pending = client.get(
+        f"/runtime/agents/{agent_id}/commands/pending",
+        params={"agent_token": agent_token},
+    )
+    assert pending.status_code == 200, pending.text
+    assert any(item["command_id"] == str(bulk_command_id) for item in pending.json()["commands"])
+    completed = client.post(
+        f"/runtime/agents/{agent_id}/commands/{bulk_command_id}/result",
+        params={"agent_token": agent_token},
+        json={"exit_code": 0, "stdout": "bhudi-script-ci", "stderr": ""},
+    )
+    assert completed.status_code == 200, completed.text
 
     result = client.get(f"/api/v1/scripts/tasks/{bulk_task_id}")
     assert result.status_code == 200, result.text
@@ -223,4 +240,22 @@ def test_bulk_and_scheduled_scripts_dispatch_to_authorized_agent(monkeypatch):
     assert scheduled_command.agent_id == agent_id
     assert scheduled_command.command_type == "remote_script"
     assert scheduled_command.payload["script"] == "Write-Output 'bhudi-script-ci'"
+    scheduled_command_id = scheduled_command.id
     db.close()
+    scheduled_pending = client.get(
+        f"/runtime/agents/{agent_id}/commands/pending",
+        params={"agent_token": agent_token},
+    )
+    assert scheduled_pending.status_code == 200, scheduled_pending.text
+    assert any(item["command_id"] == str(scheduled_command_id) for item in scheduled_pending.json()["commands"])
+    scheduled_result = client.post(
+        f"/runtime/agents/{agent_id}/commands/{scheduled_command_id}/result",
+        params={"agent_token": agent_token},
+        json={"exit_code": 0, "stdout": "scheduled-script-ci", "stderr": ""},
+    )
+    assert scheduled_result.status_code == 200, scheduled_result.text
+    task_result = client.get(f"/api/v1/scripts/tasks/{scheduled_task.id}")
+    assert task_result.status_code == 200, task_result.text
+    assert task_result.json()["status"] == "success"
+    assert task_result.json()["stdout"] == "scheduled-script-ci"
+    
