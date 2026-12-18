@@ -204,6 +204,53 @@ def test_bulk_and_scheduled_scripts_dispatch_to_authorized_agent(monkeypatch):
     assert compat_command.payload["script"] == "Write-Output 'automation-compat'"
     db.close()
 
+    compat_task_id = compat_data["task_id"]
+    compat_command_id = compat_data["command_id"]
+    compat_pending = client.get(
+        f"/runtime/agents/{agent_id}/commands/pending",
+        params={"agent_token": agent_token},
+    )
+    assert compat_pending.status_code == 200, compat_pending.text
+    assert any(item["command_id"] == compat_command_id for item in compat_pending.json()["commands"])
+    failed_once = client.post(
+        f"/runtime/agents/{agent_id}/commands/{compat_command_id}/result",
+        params={"agent_token": agent_token},
+        json={"exit_code": 1, "stdout": "", "stderr": "transient failure"},
+    )
+    assert failed_once.status_code == 200, failed_once.text
+    db = session_factory()
+    retry_task = db.get(ScriptTask, compat_task_id)
+    assert retry_task.status == "retry_wait"
+    assert retry_task.attempt_count == 1
+    retry_task.next_retry_at = datetime(2000, 1, 1)
+    db.add(retry_task)
+    db.commit()
+    db.close()
+    monkeypatch.setattr(worker_module, "SessionLocal", session_factory)
+    worker_module.ScriptAutomationWorker().process_due()
+    db = session_factory()
+    retry_task = db.get(ScriptTask, compat_task_id)
+    assert retry_task.status == "queued"
+    assert retry_task.attempt_count == 2
+    retry_command_id = retry_task.agent_command_id
+    db.close()
+    retry_pending = client.get(
+        f"/runtime/agents/{agent_id}/commands/pending",
+        params={"agent_token": agent_token},
+    )
+    assert retry_pending.status_code == 200, retry_pending.text
+    assert any(item["command_id"] == str(retry_command_id) for item in retry_pending.json()["commands"])
+    retry_success = client.post(
+        f"/runtime/agents/{agent_id}/commands/{retry_command_id}/result",
+        params={"agent_token": agent_token},
+        json={"exit_code": 0, "stdout": "retry succeeded", "stderr": ""},
+    )
+    assert retry_success.status_code == 200, retry_success.text
+    retry_result = client.get(f"/api/v1/scripts/tasks/{compat_task_id}")
+    assert retry_result.status_code == 200, retry_result.text
+    assert retry_result.json()["status"] == "success"
+    assert retry_result.json()["stdout"] == "retry succeeded"
+
     run_at = datetime.now(timezone.utc) + timedelta(minutes=5)
     scheduled = client.post(f"/api/v1/scripts/{script_id}/schedules", json={
         "device_ids": [str(device_id)], "run_at": run_at.isoformat(),
