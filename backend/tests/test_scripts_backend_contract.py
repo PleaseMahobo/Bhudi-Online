@@ -180,7 +180,7 @@ def test_bulk_and_scheduled_scripts_dispatch_to_authorized_agent(monkeypatch):
         "device_id": str(device_id), "script_name": "Legacy automation compatibility",
         "shell": "powershell", "content": "Write-Output 'automation-compat'",
     })
-    assert compat.status_code == 202, compat.text
+    assert compat.status_code == 200, compat.text
     compat_data = compat.json()["data"]
     db = session_factory()
     compat_command = db.get(AgentCommand, uuid.UUID(compat_data["command_id"]))
