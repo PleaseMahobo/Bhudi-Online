@@ -102,9 +102,6 @@ def test_script_validation_rejects_unsupported_interpreter():
     assert response.status_code == 422
 
 
-from __future__ import annotations
-
-import uuid
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select
