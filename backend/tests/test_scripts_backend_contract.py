@@ -219,7 +219,7 @@ def test_bulk_and_scheduled_scripts_dispatch_to_authorized_agent(monkeypatch):
     assert any(item["command_id"] == compat_command_id for item in compat_pending.json()["commands"])
     failed_once = client.post(
         f"/runtime/agents/{agent_id}/commands/{compat_command_id}/result",
-        params={"agent_token": agent_token},
+        params={"agent_token": agent_tokens[str(agent_id)]},
         json={"exit_code": 1, "stdout": "", "stderr": "transient failure"},
     )
     assert failed_once.status_code == 200, failed_once.text
