@@ -29,22 +29,8 @@ def upgrade() -> None:
         if column.name not in columns:
             op.add_column("scripts", column)
 
-    # Backfill ownership only where an existing task provides an authoritative tenant.
-    bind.execute(sa.text("""
-        UPDATE scripts s
-        SET tenant_id = t.tenant_id
-        FROM script_tasks t
-        WHERE t.script_id = s.id AND s.tenant_id IS NULL
-    """))
-    bind.execute(sa.text("""
-        UPDATE scripts s
-        SET organization_id = d.organization_id,
-            site_id = d.site_id
-        FROM script_tasks t
-        JOIN devices d ON d.id::text = t.device_id
-        WHERE t.script_id = s.id AND s.tenant_id = t.tenant_id
-          AND s.organization_id IS NULL
-    """))
+    # Legacy task rows may contain fabricated tenant IDs from the old /automation/run
+    # route. Do not infer ownership from them; unowned legacy scripts stay hidden.
     for name, local, target, ondelete in [
         ("fk_scripts_tenant_id_tenants", "tenant_id", "tenants", "CASCADE"),
         ("fk_scripts_organization_id_organizations", "organization_id", "organizations", "SET NULL"),
