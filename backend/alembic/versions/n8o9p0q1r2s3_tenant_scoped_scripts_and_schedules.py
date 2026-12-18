@@ -97,6 +97,45 @@ def upgrade() -> None:
     _ensure_index(bind, "ix_scripts_organization_id", "scripts", ["organization_id"])
     _ensure_index(bind, "ix_scripts_site_id", "scripts", ["site_id"])
 
+    # AgentCommand is the durable queue used by the native agent. Some
+    # pre-RMM snapshots already have it; the minimal migration fixture does
+    # not, so provision the canonical table only when absent.
+    if not _has_table(bind, "agent_commands"):
+        command_constraints = [
+            sa.ForeignKeyConstraint(["agent_id"], ["agents.id"], name="fk_agent_commands_agent_id", ondelete="CASCADE"),
+        ]
+        if _has_table(bind, "users"):
+            command_constraints.append(sa.ForeignKeyConstraint(["issued_by"], ["users.id"], name="fk_agent_commands_issued_by", ondelete="SET NULL"))
+        op.create_table(
+            "agent_commands",
+            sa.Column("id", postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text("gen_random_uuid()")),
+            sa.Column("agent_id", postgresql.UUID(as_uuid=True), nullable=False),
+            sa.Column("issued_by", postgresql.UUID(as_uuid=True), nullable=True),
+            sa.Column("command_type", sa.Text(), nullable=False),
+            sa.Column("payload", sa.JSON(), nullable=False, server_default=sa.text("'{}'::json")),
+            sa.Column("status", sa.Text(), nullable=False, server_default=sa.text("'pending'")),
+            sa.Column("priority", sa.Integer(), nullable=False, server_default="50"),
+            sa.Column("queued_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
+            sa.Column("started_at", sa.DateTime(timezone=True), nullable=True),
+            sa.Column("completed_at", sa.DateTime(timezone=True), nullable=True),
+            sa.Column("expires_at", sa.DateTime(timezone=True), nullable=True),
+            sa.Column("timeout_seconds", sa.Integer(), nullable=False, server_default="300"),
+            sa.Column("result", sa.JSON(), nullable=True),
+            sa.Column("stdout", sa.Text(), nullable=True),
+            sa.Column("stderr", sa.Text(), nullable=True),
+            sa.Column("exit_code", sa.Integer(), nullable=True),
+            sa.Column("retry_count", sa.Integer(), nullable=False, server_default="0"),
+            sa.Column("max_retries", sa.Integer(), nullable=False, server_default="3"),
+            sa.Column("acknowledged", sa.Boolean(), nullable=False, server_default=sa.text("false")),
+            sa.Column("requires_reboot", sa.Boolean(), nullable=False, server_default=sa.text("false")),
+            sa.Column("checksum", sa.Text(), nullable=True),
+            *command_constraints,
+        )
+        _ensure_index(bind, "ix_agent_commands_agent_id", "agent_commands", ["agent_id"])
+        _ensure_index(bind, "ix_agent_commands_command_type", "agent_commands", ["command_type"])
+        _ensure_index(bind, "ix_agent_commands_status", "agent_commands", ["status"])
+        _ensure_index(bind, "ix_agent_commands_priority", "agent_commands", ["priority"])
+
     if not _has_table(bind, "script_tasks"):
         task_constraints = [
             sa.ForeignKeyConstraint(["script_id"], ["scripts.id"], name="fk_script_tasks_script_id", ondelete="CASCADE"),
