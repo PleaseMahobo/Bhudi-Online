@@ -91,19 +91,18 @@ class ScriptAutomationWorker:
             # PostgreSQL uses row locks so multiple API replicas cannot dispatch
             # the same schedule. SQLite's DateTime timezone handling differs, so
             # the lightweight test backend filters its bounded candidate set in Python.
-            schedule_query = (
-                select(ScriptSchedule)
-                .where(ScriptSchedule.enabled.is_(True))
-                .order_by(ScriptSchedule.next_run_at.asc())
-                .limit(25)
-            )
+            schedule_query = select(ScriptSchedule).order_by(
+                ScriptSchedule.next_run_at.asc()
+            ).limit(25)
             if not is_sqlite:
-                schedule_query = schedule_query.where(ScriptSchedule.next_run_at <= now_utc)
-                schedule_query = schedule_query.with_for_update(skip_locked=True)
+                schedule_query = schedule_query.where(
+                    ScriptSchedule.enabled.is_(True),
+                    ScriptSchedule.next_run_at <= now_utc,
+                ).with_for_update(skip_locked=True)
             due_candidates = db.scalars(schedule_query).all()
             due = [
                 row for row in due_candidates
-                if row.next_run_at is not None
+                if row.enabled and row.next_run_at is not None
                 and (
                     row.next_run_at.replace(tzinfo=timezone.utc)
                     if row.next_run_at.tzinfo is None else row.next_run_at
