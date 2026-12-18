@@ -14,8 +14,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/getlantern/systray"
@@ -60,6 +62,8 @@ func main() {
 		fmt.Fprintln(os.Stderr, appName+": already running")
 		os.Exit(0)
 	}
+	defer removeLock()
+
 	c, err := loadClient()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, appName+":", err)
@@ -67,6 +71,7 @@ func main() {
 	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
+		fmt.Fprintln(os.Stderr, appName+": listen:", err)
 		os.Exit(1)
 	}
 	c.baseURL = "http://" + ln.Addr().String()
@@ -76,29 +81,86 @@ func main() {
 	mux.HandleFunc("/api/status", c.statusAPI)
 	go func() { _ = http.Serve(ln, mux) }()
 	go c.probeLoop()
-	systray.Run(c.ready, func() { _ = ln.Close() })
+	systray.Run(c.ready, func() {
+		_ = ln.Close()
+		removeLock()
+	})
+}
+
+func lockPath() string {
+	return filepath.Join(dataDir(), "support-client.lock")
+}
+
+func removeLock() {
+	_ = os.Remove(lockPath())
+}
+
+func processAlive(pid int) bool {
+	if pid <= 0 {
+		return false
+	}
+	if runtime.GOOS != "windows" {
+		p, err := os.FindProcess(pid)
+		if err != nil {
+			return false
+		}
+		return p.Signal(syscall.Signal(0)) == nil
+	}
+	// On Windows, OpenProcess succeeds if the PID exists.
+	p, err := os.FindProcess(pid)
+	if err != nil || p == nil {
+		return false
+	}
+	// FindProcess always succeeds on Windows; try a zero-signal equivalent via tasklist is heavy.
+	// Prefer: if lock is older than 24h treat as dead; if PID file is ours, assume alive only if Start was recent.
+	// Use kernel32 OpenProcess via syscall for a real check.
+	kernel32 := syscall.NewLazyDLL("kernel32.dll")
+	openProcess := kernel32.NewProc("OpenProcess")
+	closeHandle := kernel32.NewProc("CloseHandle")
+	const processQueryLimited = 0x1000
+	h, _, _ := openProcess.Call(uintptr(processQueryLimited), 0, uintptr(pid))
+	if h == 0 {
+		return false
+	}
+	closeHandle.Call(h)
+	return true
 }
 
 func alreadyRunning() bool {
 	if runtime.GOOS != "windows" {
 		return false
 	}
-	lock := filepath.Join(dataDir(), "support-client.lock")
+	lock := lockPath()
 	f, err := os.OpenFile(lock, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-	if err != nil {
-		if st, e := os.Stat(lock); e == nil && time.Since(st.ModTime()) > 24*time.Hour {
+	if err == nil {
+		_, _ = fmt.Fprintf(f, "%d\n", os.Getpid())
+		_ = f.Close()
+		return false
+	}
+	// Lock exists — recover if owner process is gone or lock is very old.
+	b, readErr := os.ReadFile(lock)
+	if readErr == nil {
+		pid, _ := strconv.Atoi(strings.TrimSpace(string(b)))
+		if pid > 0 && !processAlive(pid) {
 			_ = os.Remove(lock)
 			f, err = os.OpenFile(lock, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-			if err != nil {
-				return true
+			if err == nil {
+				_, _ = fmt.Fprintf(f, "%d\n", os.Getpid())
+				_ = f.Close()
+				return false
 			}
-		} else {
-			return true
 		}
 	}
-	_, _ = fmt.Fprintf(f, "%d\n", os.Getpid())
-	_ = f.Close()
-	return false
+	if st, e := os.Stat(lock); e == nil && time.Since(st.ModTime()) > 24*time.Hour {
+		_ = os.Remove(lock)
+		f, err = os.OpenFile(lock, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		if err == nil {
+			_, _ = fmt.Fprintf(f, "%d\n", os.Getpid())
+			_ = f.Close()
+			return false
+		}
+	}
+	return true
 }
 
 func loadClient() (*client, error) {
@@ -175,9 +237,13 @@ func (c *client) ready() {
 		for {
 			select {
 			case <-open.ClickedCh:
-				c.open("")
+				if err := c.open(""); err != nil {
+					fmt.Println(appName+": open ticket UI:", err)
+				}
 			case <-tickets.ClickedCh:
-				c.open("#tickets")
+				if err := c.open("#tickets"); err != nil {
+					fmt.Println(appName+": open tickets UI:", err)
+				}
 			case <-quit.ClickedCh:
 				systray.Quit()
 				return
@@ -186,13 +252,21 @@ func (c *client) ready() {
 	}()
 }
 
-func (c *client) open(hash string) {
+func (c *client) open(hash string) error {
 	target := c.baseURL + "/?session=" + url.QueryEscape(c.session) + hash
 	if runtime.GOOS == "windows" {
-		_ = exec.Command("rundll32", "url.dll,FileProtocolHandler", target).Start()
-	} else {
-		_ = exec.Command("xdg-open", target).Start()
+		// cmd /c start is more reliable than rundll32 for http://127.0.0.1 URLs.
+		cmd := exec.Command("cmd", "/c", "start", "", target)
+		cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+		if err := cmd.Start(); err == nil {
+			return nil
+		}
+		if err := exec.Command("rundll32", "url.dll,FileProtocolHandler", target).Start(); err == nil {
+			return nil
+		}
+		return exec.Command("explorer", target).Start()
 	}
+	return exec.Command("xdg-open", target).Start()
 }
 
 func (c *client) probeLoop() {
@@ -240,7 +314,7 @@ func (c *client) statusAPI(w http.ResponseWriter, r *http.Request) {
 func (c *client) page(w http.ResponseWriter, r *http.Request) {
 	sess := r.URL.Query().Get("session")
 	if sess != c.session && r.Header.Get("X-Bhudi-Session") != c.session {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		http.Error(w, "unauthorized — reopen from the Bhudi tray icon", http.StatusUnauthorized)
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
