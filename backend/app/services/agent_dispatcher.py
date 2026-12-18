@@ -152,6 +152,20 @@ class AgentDispatcher:
             error,
             {"error": error, "failed_at": datetime.now(timezone.utc).isoformat()},
         )
+        task = self.db.scalar(select(ScriptTask).where(ScriptTask.agent_command_id == command_id))
+        if task is not None:
+            task.error_output = str(error)[:64000]
+            now = datetime.now(timezone.utc)
+            if task.attempt_count <= task.max_retries:
+                task.status = "retry_wait"
+                task.next_retry_at = now + timedelta(
+                    seconds=min(300, 15 * (2 ** max(0, task.attempt_count - 1)))
+                )
+            else:
+                task.status = "failed"
+                task.completed_at = now
+                task.next_retry_at = None
+            self.db.add(task)
         self.db.commit()
         self.db.refresh(command)
         return command
