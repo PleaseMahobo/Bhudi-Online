@@ -80,7 +80,7 @@ def upgrade() -> None:
         sa.Column("created_by", postgresql.UUID(as_uuid=True), sa.ForeignKey("users.id", ondelete="SET NULL"), nullable=True),
         sa.Column("organization_id", postgresql.UUID(as_uuid=True), nullable=True),
         sa.Column("site_id", postgresql.UUID(as_uuid=True), nullable=True),
-        sa.Column("target_device_ids", postgresql.JSONB(astext_type=sa.Text()), nullable=False),
+        sa.Column("target_device_ids", sa.JSON(), nullable=False),
         sa.Column("run_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column("interval_seconds", sa.Integer(), nullable=True),
         sa.Column("next_run_at", sa.DateTime(timezone=True), nullable=False),
