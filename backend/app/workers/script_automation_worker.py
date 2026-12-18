@@ -72,7 +72,7 @@ class ScriptAutomationWorker:
         db.add(command)
         db.flush()
         task = ScriptTask(
-            script_id=script.id, device_id=str(device.id), tenant_id=str(device.tenant_id),
+            script_id=script.id, device_id=device.id, tenant_id=device.tenant_id,
             status="queued", parameters={"script_name": script.name, "interpreter": script.shell},
             agent_command_id=command.id, requested_by=requested_by,
             attempt_count=1, max_retries=max_retries,
