@@ -51,7 +51,6 @@ class ScriptUpdate(BaseModel):
     description: str | None = Field(default=None, max_length=2000)
     shell: str | None = None
     content: str | None = Field(default=None, max_length=100000)
-    is_active: bool | None = None
 
     @field_validator("shell")
     @classmethod
@@ -93,10 +92,17 @@ def _tenant_id(user: User) -> uuid.UUID:
     return user.tenant_id
 
 
+def _authorized_tenants(db: Session, user: User) -> set[uuid.UUID]:
+    tenants = DeviceAccessService(db).authorized_tenant_ids(user)
+    if not tenants:
+        raise HTTPException(status_code=403, detail="Tenant workspace access is required")
+    return tenants
+
+
 def _owned_script(db: Session, user: User, script_id: str) -> Script:
     script = db.scalar(select(Script).where(
         Script.id == script_id,
-        Script.tenant_id == _tenant_id(user),
+        Script.tenant_id.in_(_authorized_tenants(db, user)),
         Script.is_active.is_(True),
     ))
     if script is None:
@@ -154,7 +160,7 @@ def _queue_for_device(
 @router.get("")
 def list_scripts(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     rows = db.scalars(select(Script).where(
-        Script.tenant_id == _tenant_id(user), Script.is_active.is_(True)
+        Script.tenant_id.in_(_authorized_tenants(db, user)), Script.is_active.is_(True)
     ).order_by(Script.updated_at.desc())).all()
     return {"scripts": [_script_dict(row) for row in rows], "count": len(rows)}
 
@@ -252,7 +258,7 @@ def create_schedule(script_id: str, payload: ScheduleCreate,
 @router.get("/schedules/list")
 def list_schedules(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     rows = db.scalars(select(ScriptSchedule).where(
-        ScriptSchedule.tenant_id == _tenant_id(user)
+        ScriptSchedule.tenant_id.in_(_authorized_tenants(db, user))
     ).order_by(ScriptSchedule.next_run_at.asc())).all()
     return {"schedules": [{
         "id": str(row.id), "script_id": row.script_id,
