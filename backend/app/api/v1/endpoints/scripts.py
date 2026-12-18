@@ -13,6 +13,7 @@ from app.core.access_tiers import require_mfa_for_actions
 from app.core.dependencies import get_current_user
 from app.database.session import get_db
 from app.models.script import Script
+from app.models.agent_command import AgentCommand
 from app.models.script_schedule import ScriptSchedule
 from app.models.script_task import ScriptTask
 from app.models.user import User
@@ -295,6 +296,52 @@ def delete_schedule(schedule_id: uuid.UUID, db: Session = Depends(get_db),
     db.delete(row)
     db.commit()
     return None
+
+
+@router.get("/agents/{agent_id}/commands")
+def script_command_history(agent_id: uuid.UUID, db: Session = Depends(get_db),
+                           user: User = Depends(get_current_user)):
+    DeviceAccessService(db).require_agent_access(user, agent_id)
+    rows = db.scalars(select(AgentCommand).where(
+        AgentCommand.agent_id == agent_id,
+        AgentCommand.command_type == "remote_script",
+    ).order_by(AgentCommand.queued_at.desc()).limit(100)).all()
+    tasks = db.scalars(select(ScriptTask).where(
+        ScriptTask.agent_command_id.in_([row.id for row in rows])
+    )).all() if rows else []
+    task_by_command = {str(task.agent_command_id): task for task in tasks}
+    return {"commands": [{
+        "id": str(row.id), "command_id": str(row.id), "agent_id": str(row.agent_id),
+        "command_type": row.command_type, "status": row.status,
+        "queued_at": row.queued_at.isoformat() if row.queued_at else None,
+        "started_at": row.started_at.isoformat() if row.started_at else None,
+        "completed_at": row.completed_at.isoformat() if row.completed_at else None,
+        "stdout": row.stdout, "stderr": row.stderr, "exit_code": row.exit_code,
+        "task_id": str(task_by_command[str(row.id)].id) if str(row.id) in task_by_command else None,
+    } for row in rows]}
+
+
+@router.get("/agents/{agent_id}/commands/{command_id}")
+def script_command_result(agent_id: uuid.UUID, command_id: uuid.UUID,
+                          db: Session = Depends(get_db),
+                          user: User = Depends(get_current_user)):
+    DeviceAccessService(db).require_agent_access(user, agent_id)
+    row = db.scalar(select(AgentCommand).where(
+        AgentCommand.id == command_id, AgentCommand.agent_id == agent_id,
+        AgentCommand.command_type == "remote_script",
+    ))
+    if row is None:
+        raise HTTPException(status_code=404, detail="Script command not found")
+    task = db.scalar(select(ScriptTask).where(ScriptTask.agent_command_id == row.id))
+    return {
+        "id": str(row.id), "command_id": str(row.id), "agent_id": str(row.agent_id),
+        "command_type": row.command_type, "status": row.status,
+        "queued_at": row.queued_at.isoformat() if row.queued_at else None,
+        "started_at": row.started_at.isoformat() if row.started_at else None,
+        "completed_at": row.completed_at.isoformat() if row.completed_at else None,
+        "stdout": row.stdout, "stderr": row.stderr, "exit_code": row.exit_code,
+        "task_id": str(task.id) if task else None,
+    }
 
 
 @router.get("/tasks/{task_id}")
