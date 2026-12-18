@@ -4,7 +4,7 @@ import uuid
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import ForeignKey, Text, text
+from sqlalchemy import ForeignKey, Integer, String, Text, Uuid, text
 from sqlalchemy import JSON
 from sqlalchemy.sql import func
 from sqlalchemy.types import DateTime, String
@@ -44,6 +44,13 @@ class ScriptTask(Base):
         ForeignKey("tenants.id", ondelete="CASCADE"),
         nullable=False,
     )
+
+    agent_command_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True, index=True)
+    requested_by: Mapped[uuid.UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True)
+    attempt_count: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    max_retries: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    next_retry_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
+    idempotency_key: Mapped[str | None] = mapped_column(String(128), nullable=True, unique=True)
 
     status: Mapped[str] = mapped_column(
         Text,
