@@ -7,12 +7,14 @@ from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.database.session import get_db
 from app.models.action import Action
 from app.models.automation_log import AutomationLog
 from app.models.response_action import ResponseAction
+from app.models.incident import Incident
 from app.models.script import Script
 from app.models.script_task import ScriptTask
 from app.models.user import User
@@ -111,6 +113,15 @@ def run_automation(
         access = DeviceAccessService(db)
         device = access.get_device(user, payload.device_id)
         agent = access.get_agent_for_device(device)
+        incident = None
+        if payload.incident_id is not None:
+            incident = db.scalar(select(Incident).where(
+                Incident.id == str(payload.incident_id),
+                Incident.device_id == str(device.id),
+                Incident.tenant_id == str(device.tenant_id),
+            ))
+            if incident is None:
+                raise HTTPException(status_code=404, detail="Incident not found for this device")
 
         script = Script(
             tenant_id=device.tenant_id,
@@ -172,9 +183,9 @@ def run_automation(
         db.add(action)
 
         response_action = None
-        if payload.incident_id is not None:
+        if incident is not None:
             response_action = ResponseAction(
-                incident_id=str(payload.incident_id),
+                incident_id=str(incident.id),
                 device_id=str(device.id),
                 tenant_id=str(device.tenant_id),
                 action=payload.response_action or "automation.run",
