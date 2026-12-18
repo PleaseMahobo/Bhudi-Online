@@ -241,7 +241,7 @@ def test_bulk_and_scheduled_scripts_dispatch_to_authorized_agent(monkeypatch):
     db.close()
     retry_pending = client.get(
         f"/runtime/agents/{agent_id}/commands/pending",
-        params={"agent_token": agent_token},
+        params={"agent_token": agent_tokens[str(agent_id)]},
     )
     assert retry_pending.status_code == 200, retry_pending.text
     assert any(item["command_id"] == str(retry_command_id) for item in retry_pending.json()["commands"])
