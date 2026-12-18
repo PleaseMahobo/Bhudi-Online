@@ -4,7 +4,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 
-from sqlalchemy import Boolean, ForeignKey, Text, Uuid, func
+from sqlalchemy import Boolean, DateTime, ForeignKey, Text, Uuid, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base
@@ -14,16 +14,16 @@ if TYPE_CHECKING:
 
 
 class Script(Base):
-    """Tenant-owned, versioned executable script in the RMM library."""
+    """Tenant-owned executable script in the RMM library."""
 
     __tablename__ = "scripts"
 
     id: Mapped[str] = mapped_column(
         Text, primary_key=True, default=lambda: str(uuid.uuid4())
     )
-    tenant_id: Mapped[uuid.UUID] = mapped_column(
+    tenant_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"),
-        nullable=False, index=True,
+        nullable=True, index=True,
     )
     organization_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("organizations.id", ondelete="SET NULL"),
@@ -43,13 +43,11 @@ class Script(Base):
     content: Mapped[str] = mapped_column(Text, nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="true")
     created_at: Mapped[datetime] = mapped_column(
-        timezone=True if False else __import__("sqlalchemy").DateTime(timezone=True),
-        server_default=func.now(), nullable=False,
+        DateTime(timezone=True), server_default=func.now(), nullable=False,
     )
     updated_at: Mapped[datetime] = mapped_column(
-        __import__("sqlalchemy").DateTime(timezone=True),
-        server_default=func.now(), onupdate=lambda: datetime.now(timezone.utc),
-        nullable=False,
+        DateTime(timezone=True), server_default=func.now(),
+        onupdate=lambda: datetime.now(timezone.utc), nullable=False,
     )
     tasks: Mapped[list["ScriptTask"]] = relationship(
         "ScriptTask", back_populates="script", cascade="all, delete-orphan"
