@@ -98,3 +98,114 @@ def test_script_validation_rejects_unsupported_interpreter():
         "name": "bad", "shell": "cmd.exe", "content": "whoami",
     })
     assert response.status_code == 422
+
+
+from __future__ import annotations
+
+import uuid
+from datetime import datetime, timedelta, timezone
+
+from sqlalchemy import select
+
+from app.models.agent import Agent
+from app.models.agent_command import AgentCommand
+from app.models.device import Device
+from app.models.script import Script
+from app.models.script_schedule import ScriptSchedule
+from app.models.script_task import ScriptTask
+from app.services.agent_dispatcher import AgentDispatcher
+from app.workers import script_automation_worker as worker_module
+
+
+def _authorized_endpoint(session_factory, tenant):
+    db = session_factory()
+    device_id = uuid.uuid4()
+    agent_id = uuid.uuid4()
+    device = Device(
+        id=device_id, tenant_id=tenant.id, hostname="scripts-ci-endpoint",
+        status="online",
+    )
+    db.add(device)
+    db.flush()
+    agent = Agent(
+        id=agent_id, agent_uuid=uuid.uuid4(), hostname="scripts-ci-endpoint",
+        tenant_id=tenant.id, device_id=device_id, platform="windows",
+        registration_state="approved", approved=True, trusted=True,
+        enabled=True, revoked=False, quarantined=False, command_timeout=300,
+    )
+    db.add(agent)
+    db.commit()
+    db.close()
+    return device_id, agent_id
+
+
+def test_bulk_and_scheduled_scripts_dispatch_to_authorized_agent(monkeypatch):
+    client, session_factory, user, tenant = _client_for_tenant()
+    device_id, agent_id = _authorized_endpoint(session_factory, tenant)
+
+    created = client.post("/api/v1/scripts", json={
+        "name": "CI endpoint check", "shell": "powershell",
+        "content": "Write-Output 'bhudi-script-ci'",
+    })
+    assert created.status_code == 201, created.text
+    script_id = created.json()["id"]
+
+    bulk = client.post(f"/api/v1/scripts/{script_id}/run", json={
+        "device_ids": [str(device_id)], "timeout_seconds": 30, "max_retries": 1,
+    })
+    assert bulk.status_code == 200, bulk.text
+    assert bulk.json()["queued"] == 1
+    bulk_task_id = bulk.json()["results"][0]["task_id"]
+    bulk_command_id = uuid.UUID(bulk.json()["results"][0]["command_id"])
+    assert bulk.json()["results"][0]["agent_id"] == str(agent_id)
+
+    db = session_factory()
+    command = db.get(AgentCommand, bulk_command_id)
+    assert command is not None
+    assert command.command_type == "remote_script"
+    assert command.payload["script"] == "Write-Output 'bhudi-script-ci'"
+    AgentDispatcher(db).mark_completed(bulk_command_id, {
+        "exit_code": 0, "stdout": "bhudi-script-ci", "stderr": "",
+    })
+    db.close()
+
+    result = client.get(f"/api/v1/scripts/tasks/{bulk_task_id}")
+    assert result.status_code == 200, result.text
+    assert result.json()["status"] == "success"
+    assert result.json()["stdout"] == "bhudi-script-ci"
+    assert result.json()["exit_code"] == 0
+
+    run_at = datetime.now(timezone.utc) + timedelta(minutes=5)
+    scheduled = client.post(f"/api/v1/scripts/{script_id}/schedules", json={
+        "device_ids": [str(device_id)], "run_at": run_at.isoformat(),
+        "max_retries": 1,
+    })
+    assert scheduled.status_code == 201, scheduled.text
+    schedule_id = uuid.UUID(scheduled.json()["id"])
+
+    db = session_factory()
+    schedule = db.get(ScriptSchedule, schedule_id)
+    schedule.next_run_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+    db.add(schedule)
+    db.commit()
+    db.close()
+
+    monkeypatch.setattr(worker_module, "SessionLocal", session_factory)
+    worker_module.ScriptAutomationWorker().process_due()
+
+    db = session_factory()
+    schedule = db.get(ScriptSchedule, schedule_id)
+    assert schedule.enabled is False
+    assert schedule.last_run_at is not None
+    scheduled_task = db.scalar(select(ScriptTask).where(
+        ScriptTask.script_id == script_id,
+        ScriptTask.device_id == device_id,
+        ScriptTask.status == "queued",
+    ).order_by(ScriptTask.created_at.desc()))
+    assert scheduled_task is not None
+    scheduled_command = db.get(AgentCommand, scheduled_task.agent_command_id)
+    assert scheduled_command is not None
+    assert scheduled_command.agent_id == agent_id
+    assert scheduled_command.command_type == "remote_script"
+    assert scheduled_command.payload["script"] == "Write-Output 'bhudi-script-ci'"
+    db.close()
