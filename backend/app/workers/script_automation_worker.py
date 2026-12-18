@@ -84,20 +84,31 @@ class ScriptAutomationWorker:
 
     def process_due(self) -> None:
         db = SessionLocal()
-        now = datetime.now(timezone.utc)
-        # SQLite-backed integration tests store timezone-aware DateTime values
-        # as naive timestamps; normalize the comparison value for that dialect.
-        if db.bind is not None and db.bind.dialect.name == "sqlite":
-            now = now.replace(tzinfo=None)
+        now_utc = datetime.now(timezone.utc)
+        is_sqlite = db.bind is not None and db.bind.dialect.name == "sqlite"
+        now = now_utc.replace(tzinfo=None) if is_sqlite else now_utc
         try:
-            # SKIP LOCKED prevents two API replicas from dispatching the same schedule.
-            due = db.scalars(
+            # PostgreSQL uses row locks so multiple API replicas cannot dispatch
+            # the same schedule. SQLite's DateTime timezone handling differs, so
+            # the lightweight test backend filters its bounded candidate set in Python.
+            schedule_query = (
                 select(ScriptSchedule)
-                .where(ScriptSchedule.enabled.is_(True), ScriptSchedule.next_run_at <= now)
+                .where(ScriptSchedule.enabled.is_(True))
                 .order_by(ScriptSchedule.next_run_at.asc())
                 .limit(25)
-                .with_for_update(skip_locked=True)
-            ).all()
+            )
+            if not is_sqlite:
+                schedule_query = schedule_query.where(ScriptSchedule.next_run_at <= now_utc)
+                schedule_query = schedule_query.with_for_update(skip_locked=True)
+            due_candidates = db.scalars(schedule_query).all()
+            due = [
+                row for row in due_candidates
+                if row.next_run_at is not None
+                and (
+                    row.next_run_at.replace(tzinfo=timezone.utc)
+                    if row.next_run_at.tzinfo is None else row.next_run_at
+                ) <= now_utc
+            ]
             for schedule in due:
                 script = db.scalar(select(Script).where(
                     Script.id == schedule.script_id,
