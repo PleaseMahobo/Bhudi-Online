@@ -47,6 +47,16 @@ def upgrade() -> None:
     # These tables are part of the new feature, not part of the pre-RMM
     # production baseline. Create them before adding tenant-scoped metadata.
     if not _has_table(bind, "scripts"):
+        script_constraints = [
+            sa.ForeignKeyConstraint(["tenant_id"], ["tenants.id"], name="fk_scripts_tenant_id_tenants", ondelete="CASCADE"),
+        ]
+        for local, target, name, ondelete in [
+            ("organization_id", "organizations", "fk_scripts_organization_id_organizations", "SET NULL"),
+            ("site_id", "sites", "fk_scripts_site_id_sites", "SET NULL"),
+            ("created_by", "users", "fk_scripts_created_by_users", "SET NULL"),
+        ]:
+            if _has_table(bind, target):
+                script_constraints.append(sa.ForeignKeyConstraint([local], [f"{target}.id"], name=name, ondelete=ondelete))
         op.create_table(
             "scripts",
             sa.Column("id", sa.String(36), primary_key=True),
@@ -61,10 +71,7 @@ def upgrade() -> None:
             sa.Column("is_active", sa.Boolean(), nullable=False, server_default=sa.text("true")),
             sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
             sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
-            sa.ForeignKeyConstraint(["tenant_id"], ["tenants.id"], name="fk_scripts_tenant_id_tenants", ondelete="CASCADE"),
-            sa.ForeignKeyConstraint(["organization_id"], ["organizations.id"], name="fk_scripts_organization_id_organizations", ondelete="SET NULL"),
-            sa.ForeignKeyConstraint(["site_id"], ["sites.id"], name="fk_scripts_site_id_sites", ondelete="SET NULL"),
-            sa.ForeignKeyConstraint(["created_by"], ["users.id"], name="fk_scripts_created_by_users", ondelete="SET NULL"),
+            *script_constraints,
         )
     else:
         for column in [
@@ -83,7 +90,7 @@ def upgrade() -> None:
             ("fk_scripts_site_id_sites", "site_id", "sites", "SET NULL"),
             ("fk_scripts_created_by_users", "created_by", "users", "SET NULL"),
         ]:
-            if not _has_fk(bind, "scripts", [local], target):
+            if _has_table(bind, target) and not _has_fk(bind, "scripts", [local], target):
                 op.create_foreign_key(name, "scripts", target, [local], ["id"], ondelete=ondelete)
 
     _ensure_index(bind, "ix_scripts_tenant_id", "scripts", ["tenant_id"])
@@ -91,6 +98,14 @@ def upgrade() -> None:
     _ensure_index(bind, "ix_scripts_site_id", "scripts", ["site_id"])
 
     if not _has_table(bind, "script_tasks"):
+        task_constraints = [
+            sa.ForeignKeyConstraint(["script_id"], ["scripts.id"], name="fk_script_tasks_script_id", ondelete="CASCADE"),
+            sa.ForeignKeyConstraint(["device_id"], ["devices.id"], name="fk_script_tasks_device_id", ondelete="CASCADE"),
+            sa.ForeignKeyConstraint(["tenant_id"], ["tenants.id"], name="fk_script_tasks_tenant_id", ondelete="CASCADE"),
+            sa.ForeignKeyConstraint(["agent_command_id"], ["agent_commands.id"], name="fk_script_tasks_agent_command_id", ondelete="SET NULL"),
+        ]
+        if _has_table(bind, "users"):
+            task_constraints.append(sa.ForeignKeyConstraint(["requested_by"], ["users.id"], name="fk_script_tasks_requested_by", ondelete="SET NULL"))
         op.create_table(
             "script_tasks",
             sa.Column("id", sa.String(36), primary_key=True),
@@ -111,11 +126,7 @@ def upgrade() -> None:
             sa.Column("error_output", sa.Text(), nullable=True),
             sa.Column("parameters", sa.JSON(), nullable=True),
             sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
-            sa.ForeignKeyConstraint(["script_id"], ["scripts.id"], name="fk_script_tasks_script_id", ondelete="CASCADE"),
-            sa.ForeignKeyConstraint(["device_id"], ["devices.id"], name="fk_script_tasks_device_id", ondelete="CASCADE"),
-            sa.ForeignKeyConstraint(["tenant_id"], ["tenants.id"], name="fk_script_tasks_tenant_id", ondelete="CASCADE"),
-            sa.ForeignKeyConstraint(["agent_command_id"], ["agent_commands.id"], name="fk_script_tasks_agent_command_id", ondelete="SET NULL"),
-            sa.ForeignKeyConstraint(["requested_by"], ["users.id"], name="fk_script_tasks_requested_by", ondelete="SET NULL"),
+            *task_constraints,
         )
     else:
         for column in [
@@ -131,13 +142,19 @@ def upgrade() -> None:
             ("fk_script_tasks_agent_command_id", "agent_command_id", "agent_commands", "SET NULL"),
             ("fk_script_tasks_requested_by", "requested_by", "users", "SET NULL"),
         ]:
-            if not _has_fk(bind, "script_tasks", [local], target):
+            if _has_table(bind, target) and not _has_fk(bind, "script_tasks", [local], target):
                 op.create_foreign_key(name, "script_tasks", target, [local], ["id"], ondelete=ondelete)
 
     _ensure_index(bind, "ix_script_tasks_agent_command_id", "script_tasks", ["agent_command_id"])
     _ensure_index(bind, "ix_script_tasks_next_retry_at", "script_tasks", ["next_retry_at"])
 
     if not _has_table(bind, "script_schedules"):
+        schedule_constraints = [
+            sa.ForeignKeyConstraint(["tenant_id"], ["tenants.id"], name="fk_script_schedules_tenant_id", ondelete="CASCADE"),
+            sa.ForeignKeyConstraint(["script_id"], ["scripts.id"], name="fk_script_schedules_script_id", ondelete="CASCADE"),
+        ]
+        if _has_table(bind, "users"):
+            schedule_constraints.append(sa.ForeignKeyConstraint(["created_by"], ["users.id"], name="fk_script_schedules_created_by", ondelete="SET NULL"))
         op.create_table(
             "script_schedules",
             sa.Column("id", postgresql.UUID(as_uuid=True), primary_key=True),
@@ -156,9 +173,7 @@ def upgrade() -> None:
             sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
             sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
             sa.CheckConstraint("interval_seconds IS NULL OR interval_seconds >= 60", name="ck_script_schedules_interval_minute"),
-            sa.ForeignKeyConstraint(["tenant_id"], ["tenants.id"], name="fk_script_schedules_tenant_id", ondelete="CASCADE"),
-            sa.ForeignKeyConstraint(["script_id"], ["scripts.id"], name="fk_script_schedules_script_id", ondelete="CASCADE"),
-            sa.ForeignKeyConstraint(["created_by"], ["users.id"], name="fk_script_schedules_created_by", ondelete="SET NULL"),
+            *schedule_constraints,
         )
     _ensure_index(bind, "ix_script_schedules_due", "script_schedules", ["enabled", "next_run_at"])
     _ensure_index(bind, "ix_script_schedules_tenant_id", "script_schedules", ["tenant_id"])
