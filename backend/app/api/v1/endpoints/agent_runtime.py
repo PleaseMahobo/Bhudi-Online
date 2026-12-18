@@ -215,6 +215,16 @@ def create_command(agent_id:str, body:CommandCreate, _user:User=Depends(require_
 def command_history(agent_id:str):
     if agent_id not in _agents: raise HTTPException(status_code=404,detail="Agent not found")
     return {"commands":list(reversed(_commands.get(agent_id,[])))}
+@router.get("/agents/{agent_id}/commands/pending")
+def pending_commands(agent_id:str, agent_token:str|None=None, db:Session=Depends(get_db)):
+    _require_agent_token(agent_id,agent_token); commands=[]
+    try:
+        dispatcher=AgentDispatcher(db); persistent=dispatcher.get_pending_commands(uuid.UUID(agent_id))
+        for command in persistent:
+            commands.append({"id":str(command.id),"command_id":str(command.id),"command":"","shell":False,"command_type":command.command_type,"payload":command.payload if isinstance(command.payload,dict) else {},"status":command.status,"priority":command.priority,"timeout_seconds":command.timeout_seconds}); dispatcher.mark_sent(command.id)
+    except Exception as exc: db.rollback(); print(f"[runtime] persistent command poll skipped: {exc}")
+    for command in [c for c in _commands.get(agent_id,[]) if c.get("status")=="pending"]: command["status"]="dispatched"; commands.append(command)
+    _persist_agents(); return {"commands":commands}
 @router.get("/agents/{agent_id}/commands/{command_id}")
 def command_details(agent_id:str,command_id:str):
     for command in _commands.get(agent_id,[]):
