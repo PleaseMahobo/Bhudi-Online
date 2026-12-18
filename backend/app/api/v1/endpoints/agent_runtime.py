@@ -212,59 +212,14 @@ def create_command(agent_id:str, body:CommandCreate, _user:User=Depends(require_
     if not agent: raise HTTPException(status_code=404,detail="Agent not found")
     command_id=str(uuid.uuid4()); profile=_platform_metadata(agent.get("platform")); cmd={"id":command_id,"command_id":command_id,"agent_id":agent_id,"command":body.command,"shell":body.shell,"status":"pending","retry_count":0,"execution_profile":{**profile,"platform":agent.get("platform"),"translated_command":_translate_command(agent.get("platform"),body.command)},"created_at":datetime.now(timezone.utc).isoformat()}; _commands.setdefault(agent_id,[]).append(cmd); _persist_agents(); return cmd
 @router.get("/agents/{agent_id}/commands")
-def command_history(agent_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
-    try:
-        parsed_agent_id = uuid.UUID(agent_id)
-    except ValueError:
-        raise HTTPException(status_code=404, detail="Agent not found")
-    DeviceAccessService(db).require_agent_access(user, parsed_agent_id)
-    rows = db.query(AgentCommand).filter(
-        AgentCommand.agent_id == parsed_agent_id,
-        AgentCommand.command_type == "remote_script",
-    ).order_by(AgentCommand.queued_at.desc()).limit(100).all()
-    return {"commands": [{
-        "id": str(row.id), "command_id": str(row.id), "agent_id": str(row.agent_id),
-        "command_type": row.command_type, "status": row.status,
-        "queued_at": row.queued_at.isoformat() if row.queued_at else None,
-        "started_at": row.started_at.isoformat() if row.started_at else None,
-        "completed_at": row.completed_at.isoformat() if row.completed_at else None,
-        "stdout": row.stdout, "stderr": row.stderr, "exit_code": row.exit_code,
-        "result": row.result,
-    } for row in rows]}
-@router.get("/agents/{agent_id}/commands/pending")
-def pending_commands(agent_id:str, agent_token:str|None=None, db:Session=Depends(get_db)):
-    _require_agent_token(agent_id,agent_token); commands=[]
-    try:
-        dispatcher=AgentDispatcher(db); persistent=dispatcher.get_pending_commands(uuid.UUID(agent_id))
-        for command in persistent:
-            commands.append({"id":str(command.id),"command_id":str(command.id),"command":"","shell":False,"command_type":command.command_type,"payload":command.payload if isinstance(command.payload,dict) else {},"status":command.status,"priority":command.priority,"timeout_seconds":command.timeout_seconds}); dispatcher.mark_sent(command.id)
-    except Exception as exc: db.rollback(); print(f"[runtime] persistent command poll skipped: {exc}")
-    for command in [c for c in _commands.get(agent_id,[]) if c.get("status")=="pending"]: command["status"]="dispatched"; commands.append(command)
-    _persist_agents(); return {"commands":commands}
+def command_history(agent_id:str):
+    if agent_id not in _agents: raise HTTPException(status_code=404,detail="Agent not found")
+    return {"commands":list(reversed(_commands.get(agent_id,[])))}
 @router.get("/agents/{agent_id}/commands/{command_id}")
-def command_details(agent_id: str, command_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
-    try:
-        parsed_agent_id = uuid.UUID(agent_id)
-        parsed_command_id = uuid.UUID(command_id)
-    except ValueError:
-        raise HTTPException(status_code=404, detail="Command not found")
-    DeviceAccessService(db).require_agent_access(user, parsed_agent_id)
-    row = db.query(AgentCommand).filter(
-        AgentCommand.id == parsed_command_id,
-        AgentCommand.agent_id == parsed_agent_id,
-        AgentCommand.command_type == "remote_script",
-    ).first()
-    if row is None:
-        raise HTTPException(status_code=404, detail="Command not found")
-    return {
-        "id": str(row.id), "command_id": str(row.id), "agent_id": str(row.agent_id),
-        "command_type": row.command_type, "status": row.status,
-        "queued_at": row.queued_at.isoformat() if row.queued_at else None,
-        "started_at": row.started_at.isoformat() if row.started_at else None,
-        "completed_at": row.completed_at.isoformat() if row.completed_at else None,
-        "stdout": row.stdout, "stderr": row.stderr, "exit_code": row.exit_code,
-        "result": row.result,
-    }
+def command_details(agent_id:str,command_id:str):
+    for command in _commands.get(agent_id,[]):
+        if command.get("id")==command_id or command.get("command_id")==command_id: return command
+    raise HTTPException(status_code=404,detail="Command not found")
 @router.post("/agents/{agent_id}/commands/{command_id}/ack")
 def acknowledge_command(agent_id:str,command_id:str,body:CommandAck,agent_token:str|None=None):
     _require_agent_token(agent_id,agent_token)
