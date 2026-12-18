@@ -148,7 +148,7 @@ export default function RemoteAccessConsole() {
   async function startSession() {
     if (mfaBlocked) { setError('Enable MFA at /mfa/setup before remote access.'); return; }
     if (!agentId) { setError('Select a device / agent first.'); return; }
-    setBusy(true); setError(''); setStatus('Queueing session…'); setHasFrame(false); setTermLog(''); setInputLatencyMs(null); setDesktopCapabilities([]); inputSeqRef.current = 0; pendingInputsRef.current.clear(); frameBusyRef.current = false; latestFrameRef.current = 0; inputWsRef.current?.close(); wsRef.current?.close();
+    setBusy(true); setError(''); setStatus('Queueing session…'); setHasFrame(false); setMonitors([]); setTermLog(''); setInputLatencyMs(null); setDesktopCapabilities([]); inputSeqRef.current = 0; pendingInputsRef.current.clear(); frameBusyRef.current = false; latestFrameRef.current = 0; inputWsRef.current?.close(); wsRef.current?.close();
     try {
       const path = mode === 'desktop' ? '/api/v1/remote-access/desktop' : '/api/v1/remote-access/terminal';
       const body = mode === 'desktop' ? { agent_id: agentId, session_mode: 'control', display_protocol: 'native', monitor_index: monitorIndex } : { agent_id: agentId, shell };
@@ -209,6 +209,31 @@ export default function RemoteAccessConsole() {
             <option value="powershell">PowerShell</option>
             <option value="cmd">CMD</option>
           </select>
+        )}
+        {mode === 'desktop' && monitors.length > 1 && (
+          <label className="inline-flex items-center gap-2 text-xs text-zinc-400">
+            Screen
+            <select
+              aria-label="Remote screen"
+              className="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-zinc-200"
+              value={monitorIndex}
+              onChange={(e) => {
+                const nextIndex = Number(e.target.value);
+                setMonitorIndex(nextIndex);
+                if (sessionId) {
+                  stopSession();
+                  setStatus('Screen changed — reconnect to view the selected display.');
+                }
+              }}
+            >
+              <option value={-1}>All displays</option>
+              {monitors.map((monitor) => (
+                <option key={monitor.index} value={monitor.index}>
+                  {monitor.name}{monitor.primary ? ' (Primary)' : ''} · {monitor.width}×{monitor.height}
+                </option>
+              ))}
+            </select>
+          </label>
         )}
         <button type="button" onClick={() => void loadDevices()} className="inline-flex items-center gap-1 rounded-lg border border-zinc-700 px-3 py-2 text-sm hover:bg-zinc-800"><RefreshCw className="h-4 w-4" /> Refresh</button>
         {!sessionId ? (
