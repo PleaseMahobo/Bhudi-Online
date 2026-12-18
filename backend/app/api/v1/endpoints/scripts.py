@@ -146,7 +146,7 @@ def _queue_for_device(
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     task = ScriptTask(
-        script_id=script.id, device_id=str(device.id), tenant_id=str(device.tenant_id),
+        script_id=script.id, device_id=device.id, tenant_id=device.tenant_id,
         status="queued", parameters={"script_name": script.name, "interpreter": script.shell},
         agent_command_id=command.id, requested_by=user.id, attempt_count=1,
         max_retries=max_retries, idempotency_key=str(uuid.uuid4()),
@@ -348,7 +348,7 @@ def script_command_result(agent_id: uuid.UUID, command_id: uuid.UUID,
 def get_script_task(task_id: str, db: Session = Depends(get_db),
                     user: User = Depends(get_current_user)):
     task = db.scalar(select(ScriptTask).where(
-        ScriptTask.id == task_id, ScriptTask.tenant_id == str(_tenant_id(user))
+        ScriptTask.id == task_id, ScriptTask.tenant_id == _tenant_id(user)
     ))
     if task is None:
         raise HTTPException(status_code=404, detail="Script task not found")
