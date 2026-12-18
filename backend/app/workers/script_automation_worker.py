@@ -58,6 +58,7 @@ class ScriptAutomationWorker:
             raise ValueError("Device has no canonical Agent")
         AgentDispatcher(db)._require_canonical_agent(agent.id)
         command = AgentCommand(
+            id=uuid.uuid4(),
             agent_id=agent.id,
             issued_by=requested_by,
             command_type="remote_script",
@@ -150,6 +151,7 @@ class ScriptAutomationWorker:
                         raise ValueError("Device has no canonical Agent")
                     AgentDispatcher(db)._require_canonical_agent(agent.id)
                     command = AgentCommand(
+                        id=uuid.uuid4(),
                         agent_id=agent.id, issued_by=task.requested_by,
                         command_type="remote_script",
                         payload={
