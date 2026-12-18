@@ -141,13 +141,18 @@ def _authorized_endpoint(session_factory, tenant):
 def test_bulk_and_scheduled_scripts_dispatch_to_authorized_agent(monkeypatch):
     client, session_factory, user, tenant = _client_for_tenant()
     device_id, agent_id = _authorized_endpoint(session_factory, tenant)
-    agent_token = "ci-script-agent-token"
-    monkeypatch.setitem(agent_runtime._agents, str(agent_id), {
-        "agent_id": str(agent_id), "agent_token": agent_token,
-        "hostname": "scripts-ci-endpoint", "platform": "windows",
-        "status": "online", "commands_completed": 0, "commands_failed": 0,
-    })
-    monkeypatch.setitem(agent_runtime._commands, str(agent_id), [])
+    second_device_id, second_agent_id = _authorized_endpoint(session_factory, tenant)
+    agent_tokens = {
+        str(agent_id): "ci-script-agent-token-1",
+        str(second_agent_id): "ci-script-agent-token-2",
+    }
+    for target_agent_id, target_token in agent_tokens.items():
+        monkeypatch.setitem(agent_runtime._agents, target_agent_id, {
+            "agent_id": target_agent_id, "agent_token": target_token,
+            "hostname": "scripts-ci-endpoint", "platform": "windows",
+            "status": "online", "commands_completed": 0, "commands_failed": 0,
+        })
+        monkeypatch.setitem(agent_runtime._commands, target_agent_id, [])
 
     created = client.post("/api/v1/scripts", json={
         "name": "CI endpoint check", "shell": "powershell",
@@ -157,38 +162,38 @@ def test_bulk_and_scheduled_scripts_dispatch_to_authorized_agent(monkeypatch):
     script_id = created.json()["id"]
 
     bulk = client.post(f"/api/v1/scripts/{script_id}/run", json={
-        "device_ids": [str(device_id)], "timeout_seconds": 30, "max_retries": 1,
+        "device_ids": [str(device_id), str(second_device_id)], "timeout_seconds": 30, "max_retries": 1,
     })
     assert bulk.status_code == 200, bulk.text
-    assert bulk.json()["queued"] == 1
-    bulk_task_id = bulk.json()["results"][0]["task_id"]
-    bulk_command_id = uuid.UUID(bulk.json()["results"][0]["command_id"])
-    assert bulk.json()["results"][0]["agent_id"] == str(agent_id)
-
-    db = session_factory()
-    command = db.get(AgentCommand, bulk_command_id)
-    assert command is not None
-    assert command.command_type == "remote_script"
-    assert command.payload["script"] == "Write-Output 'bhudi-script-ci'"
-    db.close()
-    pending = client.get(
-        f"/runtime/agents/{agent_id}/commands/pending",
-        params={"agent_token": agent_token},
-    )
-    assert pending.status_code == 200, pending.text
-    assert any(item["command_id"] == str(bulk_command_id) for item in pending.json()["commands"])
-    completed = client.post(
-        f"/runtime/agents/{agent_id}/commands/{bulk_command_id}/result",
-        params={"agent_token": agent_token},
-        json={"exit_code": 0, "stdout": "bhudi-script-ci", "stderr": ""},
-    )
-    assert completed.status_code == 200, completed.text
-
-    result = client.get(f"/api/v1/scripts/tasks/{bulk_task_id}")
-    assert result.status_code == 200, result.text
-    assert result.json()["status"] == "success"
-    assert result.json()["stdout"] == "bhudi-script-ci"
-    assert result.json()["exit_code"] == 0
+    assert bulk.json()["queued"] == 2
+    assert {item["device_id"] for item in bulk.json()["results"]} == {str(device_id), str(second_device_id)}
+    for bulk_item in bulk.json()["results"]:
+        target_agent_id = bulk_item["agent_id"]
+        target_token = agent_tokens[target_agent_id]
+        bulk_command_id = uuid.UUID(bulk_item["command_id"])
+        db = session_factory()
+        command = db.get(AgentCommand, bulk_command_id)
+        assert command is not None
+        assert command.command_type == "remote_script"
+        assert command.payload["script"] == "Write-Output 'bhudi-script-ci'"
+        db.close()
+        pending = client.get(
+            f"/runtime/agents/{target_agent_id}/commands/pending",
+            params={"agent_token": target_token},
+        )
+        assert pending.status_code == 200, pending.text
+        assert any(item["command_id"] == str(bulk_command_id) for item in pending.json()["commands"])
+        completed = client.post(
+            f"/runtime/agents/{target_agent_id}/commands/{bulk_command_id}/result",
+            params={"agent_token": target_token},
+            json={"exit_code": 0, "stdout": "bhudi-script-ci", "stderr": ""},
+        )
+        assert completed.status_code == 200, completed.text
+        result = client.get(f"/api/v1/scripts/tasks/{bulk_item['task_id']}")
+        assert result.status_code == 200, result.text
+        assert result.json()["status"] == "success"
+        assert result.json()["stdout"] == "bhudi-script-ci"
+        assert result.json()["exit_code"] == 0
 
     compat = client.post("/api/v1/automation/run", json={
         "device_id": str(device_id), "script_name": "Legacy automation compatibility",
@@ -208,7 +213,7 @@ def test_bulk_and_scheduled_scripts_dispatch_to_authorized_agent(monkeypatch):
     compat_command_id = compat_data["command_id"]
     compat_pending = client.get(
         f"/runtime/agents/{agent_id}/commands/pending",
-        params={"agent_token": agent_token},
+        params={"agent_token": agent_tokens[str(agent_id)]},
     )
     assert compat_pending.status_code == 200, compat_pending.text
     assert any(item["command_id"] == compat_command_id for item in compat_pending.json()["commands"])
