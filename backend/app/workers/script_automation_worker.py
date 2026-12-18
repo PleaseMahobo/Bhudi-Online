@@ -85,6 +85,10 @@ class ScriptAutomationWorker:
     def process_due(self) -> None:
         db = SessionLocal()
         now = datetime.now(timezone.utc)
+        # SQLite-backed integration tests store timezone-aware DateTime values
+        # as naive timestamps; normalize the comparison value for that dialect.
+        if db.bind is not None and db.bind.dialect.name == "sqlite":
+            now = now.replace(tzinfo=None)
         try:
             # SKIP LOCKED prevents two API replicas from dispatching the same schedule.
             due = db.scalars(
