@@ -113,8 +113,6 @@ export default function RemoteAccessConsole() {
     const canvas = canvasRef.current; if (!canvas) return;
     const frameSeq = typeof seq === 'number' ? seq : ++latestFrameRef.current;
     if (typeof seq === 'number') latestFrameRef.current = Math.max(latestFrameRef.current, seq);
-    // Drop frames while a previous decode/paint is still in flight — prevents multi-second backlog.
-    // Safety timeout: if decode never completes, clear busy so the stream can recover (was a freeze cause).
     if (frameBusyRef.current) return;
     frameBusyRef.current = true;
     let settled = false;
@@ -128,7 +126,7 @@ export default function RemoteAccessConsole() {
     const img = new Image();
     img.onload = () => {
       try {
-        if (frameSeq < latestFrameRef.current) return; // a newer frame arrived
+        if (frameSeq < latestFrameRef.current) return;
         const displayedAtMs = Date.now();
         const width = w || img.width || frameSize.current.w; const height = h || img.height || frameSize.current.h;
         frameSize.current = { w: width, h: height }; canvas.width = width; canvas.height = height;
@@ -164,7 +162,7 @@ export default function RemoteAccessConsole() {
         ? `${wsBase()}/api/v1/remote-access/sessions/${sid}/dashboard?channel=dashboard&token=${encodeURIComponent(inputToken!)}`
         : `${wsBase()}/api/v1/remote-access/sessions/${sid}/dashboard`;
       const ws = new WebSocket(streamUrl); wsRef.current = ws;
-      ws.onopen = () => setStatus(mode === 'desktop' ? 'Video connected — waiting for agent' : 'Connected — waiting for agent'); ws.onerror = () => setError("Remote desktop stream failed to connect. Check the agent connection and session authorization."); ws.onclose = () => { if (wsRef.current === ws) setStatus('Disconnected'); };
+      ws.onopen = () => setStatus(mode === 'desktop' ? 'Video connected — waiting for agent' : 'Connected — waiting for agent'); ws.onerror = () => setError('Remote desktop stream failed to connect. Check the agent connection and session authorization.'); ws.onclose = () => { if (wsRef.current === ws) setStatus('Disconnected'); };
       ws.onmessage = (ev) => { try { const msg = JSON.parse(String(ev.data)); const type = msg.type as string; if (type === 'desktop_ready') { setStatus('Desktop ready'); setDesktopCapabilities(Array.isArray(msg.capabilities) ? msg.capabilities.filter((v: unknown): v is string => typeof v === 'string') : []); if (Array.isArray(msg.monitors)) setMonitors(msg.monitors); } else if (type === 'terminal_ready') { const version = String(msg.agent_version || 'unknown'); setStatus(`Terminal ready · agent v${version} · ${String(msg.shell || 'shell')}`); } else if (type === 'clipboard_permission') { setClipboardEnabled(msg.enabled === true); setClipboardStatus(msg.enabled === true ? 'Clipboard sync enabled for this session.' : 'Clipboard sync is off'); } else if (type === 'agent_disconnected' || type === 'session_closed') { setClipboardEnabled(false); setRemoteClipboardText(null); setClipboardStatus('Clipboard sync disabled because the remote session disconnected.'); setStatus('Agent disconnected'); releasePressedKeys(); } else if (type === 'clipboard_ack' && msg.request_id) { const op = clipboardRequestsRef.current.get(String(msg.request_id)); clipboardRequestsRef.current.delete(String(msg.request_id)); setClipboardStatus(msg.status === 'ok' ? (op === 'clipboard_set' ? 'Remote clipboard updated.' : 'Remote clipboard request completed.') : String(msg.message || 'Clipboard operation failed.')); } else if (type === 'clipboard_data' && msg.request_id) { const requestId = String(msg.request_id); const expected = clipboardRequestsRef.current.get(requestId) === 'clipboard_get'; clipboardRequestsRef.current.delete(requestId); if (expected && msg.status === 'ok' && typeof msg.data === 'string') { setRemoteClipboardText(msg.data); setClipboardStatus('Remote text received. Press Copy remote text to place it on this device clipboard.'); } else setClipboardStatus(expected ? String(msg.message || 'Could not read remote clipboard.') : 'Unmatched remote clipboard response ignored.'); } else if (type === 'frame' || type === 'desktop_frame') { const b64 = msg.data || msg.frame || msg.image; if (typeof b64 === 'string') drawFrame(b64, msg.width, msg.height, msg.input_event_id, typeof msg.seq === 'number' ? msg.seq : undefined); } else if (type === 'terminal_output' || type === 'stdout' || type === 'output') { const chunk = String(msg.data || msg.output || msg.text || ''); if (chunk) setTermLog((prev) => (prev + chunk).slice(-20000)); } else if (type === 'error') setError(String(msg.message || msg.error || 'Remote session error')); else if (type === 'status') setStatus(String(msg.message || msg.status || 'Active')); } catch {} };
       if (mode === 'desktop') {
         const inputUrl = `${wsBase()}/api/v1/remote-access/sessions/${sid}/dashboard?channel=input&token=${encodeURIComponent(inputToken!)}`;
@@ -179,10 +177,74 @@ export default function RemoteAccessConsole() {
   function stopSession() { releasePressedKeys(); setClipboardEnabled(false); setRemoteClipboardText(null); inputWsRef.current?.close(); inputWsRef.current = null; wsRef.current?.close(); wsRef.current = null; setSessionId(null); setStatus('Disconnected'); setHasFrame(false); setInputLatencyMs(null); pendingInputsRef.current.clear(); frameBusyRef.current = false; }
   function sendTerm() { const cmd = termInput.trim(); if (!cmd) return; sendInput({ type: 'command', command: cmd }); setTermLog((prev) => prev + `\n> ${cmd}\n`); setTermInput(''); }
   function canvasCoords(e: React.MouseEvent<HTMLCanvasElement>) { const canvas = canvasRef.current; if (!canvas) return { x: 0, y: 0 }; const rect = canvas.getBoundingClientRect(); if (rect.width <= 0 || rect.height <= 0) return { x: 0, y: 0 }; const localX = Math.max(0, Math.min(rect.width, e.clientX - rect.left)); const localY = Math.max(0, Math.min(rect.height, e.clientY - rect.top)); return { x: Number((localX / rect.width).toFixed(6)), y: Number((localY / rect.height).toFixed(6)) }; }
-  // NOTE: remaining event handlers and JSX are restored from pre-placeholder state in a follow-up if truncated by transport; core freeze fix is drawFrame safety timeout above.
+  function onCanvasMouseDown(e: React.MouseEvent<HTMLCanvasElement>) { e.preventDefault(); const { x, y } = canvasCoords(e); sendInput({ type: 'mousedown', x, y, button: mouseButtonName(e.button) }); }
+  function onCanvasMouseUp(e: React.MouseEvent<HTMLCanvasElement>) { e.preventDefault(); const { x, y } = canvasCoords(e); sendInput({ type: 'mouseup', x, y, button: mouseButtonName(e.button) }); }
+  function onCanvasMouseMove(e: React.MouseEvent<HTMLCanvasElement>) { const now = Date.now(); if (now - lastMouseSentRef.current < 33) return; lastMouseSentRef.current = now; const { x, y } = canvasCoords(e); sendInput({ type: 'mousemove', x, y }); }
+  function onCanvasWheel(e: React.WheelEvent<HTMLCanvasElement>) { e.preventDefault(); const { x, y } = canvasCoords(e); sendInput({ type: 'wheel', x, y, delta_x: e.deltaX, delta_y: e.deltaY }); }
+  function onCanvasKeyDown(e: React.KeyboardEvent<HTMLCanvasElement>) { e.preventDefault(); if (!pressedKeysRef.current.has(e.code)) pressedKeysRef.current.set(e.code, { key: e.key, code: e.code }); sendInput({ type: 'keydown', key: e.key, code: e.code }); }
+  function onCanvasKeyUp(e: React.KeyboardEvent<HTMLCanvasElement>) { e.preventDefault(); pressedKeysRef.current.delete(e.code); sendInput({ type: 'keyup', key: e.key, code: e.code }); }
+
+  if (mfaBlocked) return <MfaRequiredPanel />; 
+
   return (
-    <div className="p-4 text-sm text-zinc-300">
-      Remote Access Console loading… If this message persists after deploy, the UI bundle needs a full file restore.
+    <div className="flex h-full min-h-[70vh] flex-col gap-3 p-4 text-zinc-200">
+      <div className="flex flex-wrap items-center gap-2">
+        <Monitor className="h-5 w-5 text-indigo-400" />
+        <h1 className="text-lg font-semibold">Remote Access</h1>
+        <span className="text-xs text-zinc-500">{status}</span>
+        {inputLatencyMs != null && <span className="text-xs text-emerald-400">{inputLatencyMs} ms</span>}
+      </div>
+      {error && <div className="rounded-lg border border-red-500/40 bg-red-950/40 px-3 py-2 text-sm text-red-200">{error}</div>}
+      <div className="flex flex-wrap items-center gap-2">
+        <select className="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm" value={agentId} onChange={(e) => setAgentId(e.target.value)}>
+          <option value="">Select device…</option>
+          {devices.map((d) => { const id = deviceAgentId(d); return <option key={id} value={id}>{d.hostname || d.name || id} {d.agent_version ? `(v${d.agent_version})` : ''}</option>; })}
+        </select>
+        <select className="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm" value={mode} onChange={(e) => setMode(e.target.value as 'desktop' | 'terminal')}>
+          <option value="desktop">Desktop</option>
+          <option value="terminal">Terminal</option>
+        </select>
+        {mode === 'terminal' && (
+          <select className="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm" value={shell} onChange={(e) => setShell(e.target.value)}>
+            <option value="powershell">PowerShell</option>
+            <option value="cmd">CMD</option>
+          </select>
+        )}
+        <button type="button" onClick={() => void loadDevices()} className="inline-flex items-center gap-1 rounded-lg border border-zinc-700 px-3 py-2 text-sm hover:bg-zinc-800"><RefreshCw className="h-4 w-4" /> Refresh</button>
+        {!sessionId ? (
+          <button type="button" disabled={busy || !agentId} onClick={() => void startSession()} className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-3 py-2 text-sm font-medium text-white disabled:opacity-40">{busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Wifi className="h-4 w-4" />} Connect</button>
+        ) : (
+          <button type="button" onClick={stopSession} className="inline-flex items-center gap-1 rounded-lg border border-red-500/50 px-3 py-2 text-sm text-red-300 hover:bg-red-950/40"><XCircle className="h-4 w-4" /> Disconnect</button>
+        )}
+        {mode === 'desktop' && remoteDesktopCompatible === false && (
+          <span className="text-xs text-amber-400">Agent v{selectedAgentVersion || '?'} — upgrade to {MIN_REMOTE_DESKTOP_AGENT_VERSION}+ for best remote desktop</span>
+        )}
+      </div>
+      {mode === 'desktop' ? (
+        <div className="relative flex min-h-[480px] flex-1 items-center justify-center overflow-hidden rounded-xl border border-zinc-800 bg-black">
+          {!hasFrame && <div className="absolute inset-0 flex items-center justify-center text-zinc-500">{sessionId ? 'Waiting for video frames…' : 'Not connected'}</div>}
+          <canvas
+            ref={canvasRef}
+            tabIndex={0}
+            className={fitMode === 'width' ? 'max-h-full w-full outline-none' : 'max-h-full max-w-full object-contain outline-none'}
+            onMouseDown={onCanvasMouseDown}
+            onMouseUp={onCanvasMouseUp}
+            onMouseMove={onCanvasMouseMove}
+            onWheel={onCanvasWheel}
+            onKeyDown={onCanvasKeyDown}
+            onKeyUp={onCanvasKeyUp}
+            onContextMenu={(e) => e.preventDefault()}
+          />
+        </div>
+      ) : (
+        <div className="flex min-h-[480px] flex-1 flex-col rounded-xl border border-zinc-800 bg-zinc-950">
+          <pre className="flex-1 overflow-auto p-3 font-mono text-xs text-emerald-300/90 whitespace-pre-wrap">{termLog || 'Terminal output will appear here.'}</pre>
+          <div className="flex border-t border-zinc-800">
+            <input className="flex-1 bg-transparent px-3 py-2 font-mono text-sm outline-none" value={termInput} onChange={(e) => setTermInput(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') sendTerm(); }} placeholder="Command…" disabled={!sessionId} />
+            <button type="button" onClick={sendTerm} disabled={!sessionId} className="px-4 text-sm font-medium text-indigo-300 hover:text-white disabled:opacity-40">Send</button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
