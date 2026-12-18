@@ -214,7 +214,7 @@ def test_bulk_and_scheduled_scripts_dispatch_to_authorized_agent(monkeypatch):
 
     db = session_factory()
     schedule = db.get(ScriptSchedule, schedule_id)
-    schedule.next_run_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+    schedule.next_run_at = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(seconds=1)
     db.add(schedule)
     db.commit()
     db.close()
