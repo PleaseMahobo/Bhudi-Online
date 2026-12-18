@@ -55,6 +55,8 @@ def upgrade() -> None:
     for column in task_additions:
         if column.name not in task_columns:
             op.add_column("script_tasks", column)
+    op.create_foreign_key("fk_script_tasks_agent_command_id", "script_tasks", "agent_commands", ["agent_command_id"], ["id"], ondelete="SET NULL")
+    op.create_foreign_key("fk_script_tasks_requested_by", "script_tasks", "users", ["requested_by"], ["id"], ondelete="SET NULL")
     op.create_index("ix_script_tasks_agent_command_id", "script_tasks", ["agent_command_id"])
     op.create_index("ix_script_tasks_next_retry_at", "script_tasks", ["next_retry_at"])
 
@@ -83,6 +85,8 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     op.drop_table("script_schedules")
+    op.drop_constraint("fk_script_tasks_requested_by", "script_tasks", type_="foreignkey")
+    op.drop_constraint("fk_script_tasks_agent_command_id", "script_tasks", type_="foreignkey")
     op.drop_index("ix_script_tasks_next_retry_at", table_name="script_tasks")
     op.drop_index("ix_script_tasks_agent_command_id", table_name="script_tasks")
     for name in ("idempotency_key", "next_retry_at", "max_retries", "attempt_count", "requested_by", "agent_command_id"):
