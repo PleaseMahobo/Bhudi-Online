@@ -230,7 +230,7 @@ def test_bulk_and_scheduled_scripts_dispatch_to_authorized_agent(monkeypatch):
     worker_module.ScriptAutomationWorker().process_due()
     db = session_factory()
     retry_task = db.get(ScriptTask, compat_task_id)
-    assert retry_task.status == "queued"
+    assert retry_task.status == "queued", retry_task.error_output
     assert retry_task.attempt_count == 2
     retry_command_id = retry_task.agent_command_id
     db.close()
