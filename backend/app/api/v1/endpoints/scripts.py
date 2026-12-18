@@ -32,12 +32,18 @@ class ScriptCreate(BaseModel):
     @field_validator("shell")
     @classmethod
     def shell_value(cls, value: str) -> str:
-        return validate_shell(value)
+        try:
+            return validate_shell(value)
+        except ScriptExecutionError as exc:
+            raise ValueError(str(exc)) from exc
 
     @field_validator("content")
     @classmethod
     def content_value(cls, value: str) -> str:
-        return validate_script_content(value)
+        try:
+            return validate_script_content(value)
+        except ScriptExecutionError as exc:
+            raise ValueError(str(exc)) from exc
 
 
 class ScriptUpdate(BaseModel):
@@ -50,12 +56,22 @@ class ScriptUpdate(BaseModel):
     @field_validator("shell")
     @classmethod
     def shell_value(cls, value: str | None) -> str | None:
-        return validate_shell(value) if value is not None else None
+        if value is None:
+            return None
+        try:
+            return validate_shell(value)
+        except ScriptExecutionError as exc:
+            raise ValueError(str(exc)) from exc
 
     @field_validator("content")
     @classmethod
     def content_value(cls, value: str | None) -> str | None:
-        return validate_script_content(value) if value is not None else None
+        if value is None:
+            return None
+        try:
+            return validate_script_content(value)
+        except ScriptExecutionError as exc:
+            raise ValueError(str(exc)) from exc
 
 
 class BulkRunRequest(BaseModel):
