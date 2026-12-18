@@ -4,7 +4,7 @@ import uuid
 from datetime import datetime
 
 from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Integer, String, Uuid, func
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy import JSON
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base
@@ -31,7 +31,7 @@ class ScriptSchedule(Base):
     )
     organization_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True)
     site_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True)
-    target_device_ids: Mapped[list[str]] = mapped_column(JSONB, nullable=False)
+    target_device_ids: Mapped[list[str]] = mapped_column(JSON, nullable=False)
     run_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     interval_seconds: Mapped[int | None] = mapped_column(Integer, nullable=True)
     next_run_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
