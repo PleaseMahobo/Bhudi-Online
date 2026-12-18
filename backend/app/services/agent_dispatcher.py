@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from sqlalchemy import select
@@ -130,7 +130,7 @@ class AgentDispatcher:
                 task.next_retry_at = None
             elif task.attempt_count <= task.max_retries:
                 task.status = "retry_wait"
-                task.next_retry_at = now + __import__("datetime").timedelta(
+                task.next_retry_at = now + timedelta(
                     seconds=min(300, 15 * (2 ** max(0, task.attempt_count - 1)))
                 )
             else:
