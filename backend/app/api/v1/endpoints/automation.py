@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 from datetime import datetime
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -15,6 +15,10 @@ from app.models.automation_log import AutomationLog
 from app.models.response_action import ResponseAction
 from app.models.script import Script
 from app.models.script_task import ScriptTask
+from app.models.user import User
+from app.core.access_tiers import require_mfa_for_actions
+from app.services.device_access_service import DeviceAccessService
+from app.services.agent_dispatcher import AgentDispatcher
 from app.services.script_execution import (
     ScriptExecutionError,
     classify_outcome,
@@ -97,26 +101,45 @@ def _get_db_session(db: Session = Depends(get_db)) -> Session:
 
 @router.post("/run", response_model=AutomationResponse)
 def run_automation(
-    payload: AutomationRunRequest, db: Session = Depends(_get_db_session)
+    payload: AutomationRunRequest,
+    db: Session = Depends(_get_db_session),
+    user: User = Depends(require_mfa_for_actions),
 ) -> AutomationResponse:
     try:
         shell = validate_shell(payload.shell)
         content = validate_script_content(payload.content)
-    except ScriptExecutionError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        access = DeviceAccessService(db)
+        device = access.get_device(user, payload.device_id)
+        agent = access.get_agent_for_device(device)
 
-    device_id = str(payload.device_id)
-    tenant_id = str(payload.device_id)
-
-    try:
         script = Script(
+            tenant_id=device.tenant_id,
+            organization_id=device.organization_id,
+            site_id=device.site_id,
+            created_by=user.id,
             name=payload.script_name.strip(),
             description="runtime automation script",
             shell=shell,
             content=content,
+            is_active=True,
         )
         db.add(script)
         db.flush()
+
+        command = AgentDispatcher(db).queue_command(
+            agent_id=agent.id,
+            command_type="remote_script",
+            payload={
+                "script": content,
+                "interpreter": shell,
+                "timeout_seconds": 300,
+                "script_name": payload.script_name.strip(),
+                "parameters": payload.parameters or {},
+            },
+            requested_by=user.id,
+            priority=90,
+            timeout_seconds=300,
+        )
 
         task_parameters = dict(payload.parameters or {})
         if payload.incident_id is not None:
@@ -125,19 +148,23 @@ def run_automation(
 
         task = ScriptTask(
             script_id=script.id,
-            device_id=device_id,
-            tenant_id=tenant_id,
+            device_id=device.id,
+            tenant_id=device.tenant_id,
             status="queued",
             parameters=task_parameters,
+            agent_command_id=command.id,
+            requested_by=user.id,
+            attempt_count=1,
+            max_retries=1,
+            idempotency_key=str(uuid4()),
         )
         db.add(task)
-        db.flush()
 
         action = Action(
-            device_id=device_id,
-            tenant_id=tenant_id,
+            device_id=str(device.id),
+            tenant_id=str(device.tenant_id),
             type="automation.run",
-            payload={"script_id": str(script.id), "task_id": str(task.id)},
+            payload={"script_id": str(script.id), "task_id": str(task.id), "command_id": str(command.id)},
             status="queued",
             result="queued",
         )
@@ -147,21 +174,21 @@ def run_automation(
         if payload.incident_id is not None:
             response_action = ResponseAction(
                 incident_id=str(payload.incident_id),
-                device_id=device_id,
-                tenant_id=tenant_id,
+                device_id=str(device.id),
+                tenant_id=str(device.tenant_id),
                 action=payload.response_action or "automation.run",
                 status="queued",
-                initiated_by="automation-engine",
+                initiated_by=str(user.id),
             )
             db.add(response_action)
 
         log = AutomationLog(
+            incident_id=str(payload.incident_id) if payload.incident_id else None,
             action="automation.run",
             result="queued",
         )
         db.add(log)
         db.commit()
-        db.refresh(script)
         db.refresh(task)
         db.refresh(action)
         db.refresh(log)
@@ -170,27 +197,27 @@ def run_automation(
             "script_id": str(script.id),
             "task_id": str(task.id),
             "action_id": str(action.id),
+            "command_id": str(command.id),
+            "agent_id": str(agent.id),
+            "device_id": str(device.id),
         }
         if response_action is not None:
             db.refresh(response_action)
             data["response_action_id"] = str(response_action.id)
-
         return AutomationResponse(
             status="queued",
-            message="Automation task accepted",
+            message="Automation task dispatched to the authorized agent command queue",
             data=data,
         )
     except HTTPException:
+        db.rollback()
         raise
     except Exception:
-        logger.exception("Failed to queue automation script")
-        try:
-            db.rollback()
-        except Exception:
-            pass
+        logger.exception("Failed to dispatch automation script")
+        db.rollback()
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Failed to queue automation task",
+            detail="Failed to dispatch automation task",
         )
 
 
