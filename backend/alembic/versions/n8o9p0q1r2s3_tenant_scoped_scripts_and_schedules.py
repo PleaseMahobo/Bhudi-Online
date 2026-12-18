@@ -45,15 +45,13 @@ def upgrade() -> None:
         WHERE t.script_id = s.id AND s.tenant_id = t.tenant_id
           AND s.organization_id IS NULL
     """))
-    for name, target, ondelete in [
-        ("fk_scripts_tenant_id_tenants", "tenants", "CASCADE"),
-        ("fk_scripts_organization_id_organizations", "organizations", "SET NULL"),
-        ("fk_scripts_site_id_sites", "sites", "SET NULL"),
-        ("fk_scripts_created_by_users", "users", "SET NULL"),
+    for name, local, target, ondelete in [
+        ("fk_scripts_tenant_id_tenants", "tenant_id", "tenants", "CASCADE"),
+        ("fk_scripts_organization_id_organizations", "organization_id", "organizations", "SET NULL"),
+        ("fk_scripts_site_id_sites", "site_id", "sites", "SET NULL"),
+        ("fk_scripts_created_by_users", "created_by", "users", "SET NULL"),
     ]:
-        local = name.replace("fk_scripts_", "").split("_")[0]
-        # Create explicit FKs; fresh migration paths have none on these columns.
-        op.create_foreign_key(name, "scripts", target, [local + "_id"], ["id"], ondelete=ondelete)
+        op.create_foreign_key(name, "scripts", target, [local], ["id"], ondelete=ondelete)
 
     op.create_index("ix_scripts_tenant_id", "scripts", ["tenant_id"])
     op.create_index("ix_scripts_organization_id", "scripts", ["organization_id"])
