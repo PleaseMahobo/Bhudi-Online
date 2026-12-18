@@ -213,7 +213,7 @@ def test_bulk_and_scheduled_scripts_dispatch_to_authorized_agent(monkeypatch):
     compat_command_id = compat_data["command_id"]
     compat_pending = client.get(
         f"/runtime/agents/{agent_id}/commands/pending",
-        params={"agent_token": agent_tokens[str(agent_id)]},
+        params={"agent_token": agent_tokens[str(agent_id)]s[str(agent_id)]},
     )
     assert compat_pending.status_code == 200, compat_pending.text
     assert any(item["command_id"] == compat_command_id for item in compat_pending.json()["commands"])
