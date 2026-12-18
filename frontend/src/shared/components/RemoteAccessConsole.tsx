@@ -252,6 +252,45 @@ export default function RemoteAccessConsole() {
           <span className="text-xs text-amber-400">Agent v{selectedAgentVersion || '?'} — upgrade to {MIN_REMOTE_DESKTOP_AGENT_VERSION}+ for best remote desktop</span>
         )}
       </div>
+      {mode === 'desktop' && sessionId && (
+        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-zinc-800 bg-zinc-950/70 px-3 py-2">
+          <span className="text-xs font-medium text-zinc-300">Clipboard</span>
+          <button
+            type="button"
+            disabled={!desktopCapabilities.includes('clipboard_text_v1') || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN}
+            onClick={() => setClipboardPermission(!clipboardEnabled)}
+            className="rounded-md border border-zinc-700 px-3 py-1.5 text-xs text-zinc-200 disabled:opacity-40"
+          >
+            {clipboardEnabled ? 'Disable sync' : 'Enable sync'}
+          </button>
+          <button
+            type="button"
+            disabled={!clipboardEnabled}
+            onClick={() => void sendLocalClipboard()}
+            className="rounded-md border border-zinc-700 px-3 py-1.5 text-xs text-zinc-200 disabled:opacity-40"
+            title="Read this browser's clipboard and send its text to the remote Windows clipboard"
+          >
+            Paste local text to remote
+          </button>
+          <button
+            type="button"
+            disabled={!clipboardEnabled}
+            onClick={() => sendClipboardMessage('clipboard_get')}
+            className="rounded-md border border-zinc-700 px-3 py-1.5 text-xs text-zinc-200 disabled:opacity-40"
+          >
+            Read remote clipboard
+          </button>
+          <button
+            type="button"
+            disabled={remoteClipboardText === null}
+            onClick={() => void copyRemoteClipboard()}
+            className="rounded-md border border-zinc-700 px-3 py-1.5 text-xs text-zinc-200 disabled:opacity-40"
+          >
+            Copy remote text
+          </button>
+          <span role="status" aria-live="polite" className="min-w-0 text-xs text-zinc-400">{clipboardStatus}</span>
+        </div>
+      )}
       {mode === 'desktop' ? (
         <div className="relative flex min-h-[480px] flex-1 items-center justify-center overflow-hidden rounded-xl border border-zinc-800 bg-black">
           {!hasFrame && <div className="absolute inset-0 flex items-center justify-center text-zinc-500">{sessionId ? 'Waiting for video frames…' : 'Not connected'}</div>}
@@ -265,6 +304,7 @@ export default function RemoteAccessConsole() {
             onWheel={onCanvasWheel}
             onKeyDown={onCanvasKeyDown}
             onKeyUp={onCanvasKeyUp}
+            onBlur={releasePressedKeys}
             onContextMenu={(e) => e.preventDefault()}
           />
         </div>
