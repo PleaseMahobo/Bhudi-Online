@@ -57,41 +57,98 @@ type createTicket struct {
 	Requester   string `json:"requester,omitempty"`
 }
 
+var logMu sync.Mutex
+
 func main() {
+	logf("startup pid=%d", os.Getpid())
 	if alreadyRunning() {
-		fmt.Fprintln(os.Stderr, appName+": already running")
+		logf("exit: already running (lock held by another process)")
+		// Second instance: try to tell the user instead of exiting silently.
+		messageBox(appName, "Bhudi Support is already running.\n\nLook for the tray icon (notification area).\nRight-click it and choose Open ticket.\n\nIf nothing happens, delete:\n%ProgramData%\\Bhudi\\Agent\\support-client.lock\nand restart bhudi-support.exe")
 		os.Exit(0)
 	}
 	defer removeLock()
 
 	c, err := loadClient()
 	if err != nil {
-		fmt.Fprintln(os.Stderr, appName+":", err)
+		logf("loadClient error: %v", err)
 		messageBox(appName, "Cannot start: "+err.Error())
 		os.Exit(1)
 	}
+	logf("identity agent_id=%s server=%s", c.identity.AgentID, c.server)
+
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
-		fmt.Fprintln(os.Stderr, appName+": listen:", err)
+		logf("listen error: %v", err)
 		messageBox(appName, "Cannot listen on localhost: "+err.Error())
 		os.Exit(1)
 	}
 	c.baseURL = "http://" + ln.Addr().String()
-	_ = os.WriteFile(filepath.Join(dataDir(), "last-support-url.txt"), []byte(c.baseURL+"/?session="+c.session+"\n"), 0600)
+	logf("local UI listening at %s", c.baseURL)
+	writeLastURL(c.baseURL + "/?session=" + c.session)
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", c.page)
 	mux.HandleFunc("/api/tickets", c.ticketAPI)
 	mux.HandleFunc("/api/status", c.statusAPI)
-	go func() { _ = http.Serve(ln, mux) }()
+	// Debug endpoint: no session required — confirms the listener is alive.
+	mux.HandleFunc("/debug/ping", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain")
+		fmt.Fprintf(w, "ok pid=%d agent=%s\n", os.Getpid(), c.identity.AgentID)
+	})
+	go func() {
+		if err := http.Serve(ln, mux); err != nil {
+			logf("http.Serve ended: %v", err)
+		}
+	}()
 	go c.probeLoop()
+
+	// Self-check: can we hit our own listener?
+	go func() {
+		time.Sleep(300 * time.Millisecond)
+		res, err := http.Get(c.baseURL + "/debug/ping")
+		if err != nil {
+			logf("self-check FAILED: %v", err)
+			return
+		}
+		_ = res.Body.Close()
+		logf("self-check OK status=%d", res.StatusCode)
+	}()
+
 	systray.Run(c.ready, func() {
+		logf("systray exit")
 		_ = ln.Close()
 		removeLock()
 	})
 }
 
+func logPath() string {
+	return filepath.Join(dataDir(), "support-client.log")
+}
+
+func logf(format string, args ...any) {
+	msg := fmt.Sprintf(format, args...)
+	line := time.Now().Format("2006-01-02 15:04:05") + " " + msg + "\n"
+	logMu.Lock()
+	defer logMu.Unlock()
+	_ = os.MkdirAll(dataDir(), 0755)
+	f, err := os.OpenFile(logPath(), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0644)
+	if err != nil {
+		return
+	}
+	_, _ = f.WriteString(line)
+	_ = f.Close()
+	// Also try stderr for non-GUI builds.
+	fmt.Fprint(os.Stderr, line)
+}
+
+func writeLastURL(target string) {
+	_ = os.MkdirAll(dataDir(), 0755)
+	_ = os.WriteFile(filepath.Join(dataDir(), "last-support-url.txt"), []byte(target+"\n"), 0600)
+}
+
 func lockPath() string { return filepath.Join(dataDir(), "support-client.lock") }
-func removeLock()      { _ = os.Remove(lockPath()) }
+func removeLock()      { _ = os.Remove(lockPath()); logf("lock removed") }
 
 func processAlive(pid int) bool {
 	if pid <= 0 {
@@ -131,6 +188,7 @@ func alreadyRunning() bool {
 	if readErr == nil {
 		pid, _ := strconv.Atoi(strings.TrimSpace(string(b)))
 		if pid > 0 && !processAlive(pid) {
+			logf("stale lock for dead pid=%d — reclaiming", pid)
 			_ = os.Remove(lock)
 			f, err = os.OpenFile(lock, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 			if err == nil {
@@ -138,9 +196,12 @@ func alreadyRunning() bool {
 				_ = f.Close()
 				return false
 			}
+		} else if pid > 0 {
+			logf("lock held by live pid=%d", pid)
 		}
 	}
 	if st, e := os.Stat(lock); e == nil && time.Since(st.ModTime()) > 24*time.Hour {
+		logf("lock older than 24h — reclaiming")
 		_ = os.Remove(lock)
 		f, err = os.OpenFile(lock, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 		if err == nil {
@@ -203,14 +264,21 @@ func messageBox(title, text string) {
 	_, _, _ = proc.Call(0,
 		uintptr(unsafe.Pointer(syscall.StringToUTF16Ptr(text))),
 		uintptr(unsafe.Pointer(syscall.StringToUTF16Ptr(title))),
-		0x00000040, // MB_ICONINFORMATION
+		0x00000040,
 	)
 }
 
+// shellOpenURL tries several Windows strategies. Built with -H windowsgui so
+// failures must never depend on a console — everything is logged to disk.
 func shellOpenURL(target string) error {
+	logf("shellOpenURL target=%s", target)
 	if runtime.GOOS != "windows" {
 		return exec.Command("xdg-open", target).Start()
 	}
+
+	var attempts []string
+
+	// 1) ShellExecuteW — preferred
 	shell32 := syscall.NewLazyDLL("shell32.dll")
 	proc := shell32.NewProc("ShellExecuteW")
 	ret, _, callErr := proc.Call(
@@ -219,45 +287,89 @@ func shellOpenURL(target string) error {
 		uintptr(unsafe.Pointer(syscall.StringToUTF16Ptr(target))),
 		0,
 		0,
-		1, // SW_SHOWNORMAL
+		1,
 	)
-	// ShellExecute returns > 32 on success.
+	logf("ShellExecuteW ret=%d err=%v", ret, callErr)
 	if ret > 32 {
 		return nil
 	}
-	// Fallbacks
-	if err := exec.Command("cmd", "/c", "start", target).Start(); err == nil {
+	attempts = append(attempts, fmt.Sprintf("ShellExecuteW code=%d", ret))
+
+	// 2) cmd /c start "" <url>  (empty title is required)
+	if err := exec.Command("cmd", "/c", "start", "", target).Start(); err == nil {
+		logf("cmd start succeeded")
 		return nil
+	} else {
+		logf("cmd start failed: %v", err)
+		attempts = append(attempts, "cmd start: "+err.Error())
 	}
+
+	// 3) Explicit browsers
+	for _, browser := range []string{
+		"msedge",
+		"chrome",
+		"firefox",
+		filepath.Join(os.Getenv("ProgramFiles"), "Microsoft", "Edge", "Application", "msedge.exe"),
+		filepath.Join(os.Getenv("ProgramFiles(x86)"), "Microsoft", "Edge", "Application", "msedge.exe"),
+		filepath.Join(os.Getenv("ProgramFiles"), "Google", "Chrome", "Application", "chrome.exe"),
+	} {
+		if browser == "" {
+			continue
+		}
+		cmd := exec.Command(browser, target)
+		if err := cmd.Start(); err == nil {
+			logf("browser launch succeeded: %s", browser)
+			return nil
+		} else {
+			logf("browser launch failed %s: %v", browser, err)
+		}
+	}
+
+	// 4) rundll32 / explorer
 	if err := exec.Command("rundll32", "url.dll,FileProtocolHandler", target).Start(); err == nil {
+		logf("rundll32 succeeded")
 		return nil
+	} else {
+		logf("rundll32 failed: %v", err)
+		attempts = append(attempts, "rundll32: "+err.Error())
 	}
-	if callErr != nil {
-		return fmt.Errorf("ShellExecute failed (%d): %v", ret, callErr)
+	if err := exec.Command("explorer", target).Start(); err == nil {
+		logf("explorer succeeded")
+		return nil
+	} else {
+		logf("explorer failed: %v", err)
+		attempts = append(attempts, "explorer: "+err.Error())
 	}
-	return fmt.Errorf("ShellExecute failed with code %d", ret)
+
+	return fmt.Errorf("all open methods failed: %s", strings.Join(attempts, "; "))
 }
 
 func (c *client) ready() {
+	logf("systray ready()")
 	if icon, err := base64.StdEncoding.DecodeString(trayIconBase64); err == nil {
 		systray.SetIcon(icon)
+	} else {
+		logf("icon decode failed: %v", err)
 	}
 	systray.SetTitle("Bhudi")
 	systray.SetTooltip("Bhudi Support — log a ticket with IT")
-	open := systray.AddMenuItem("Open ticket…", "Create a support ticket")
+
+	// ASCII-only menu labels avoid rare font/encoding issues on older shells.
+	open := systray.AddMenuItem("Open ticket", "Create a support ticket")
 	tickets := systray.AddMenuItem("My tickets", "View tickets from this PC")
+	copyURL := systray.AddMenuItem("Copy ticket URL", "Copy local ticket URL to clipboard")
 	systray.AddSeparator()
-	statusItem := systray.AddMenuItem("Status: checking…", "Agent / portal status")
+	statusItem := systray.AddMenuItem("Status: checking...", "Agent / portal status")
 	statusItem.Disable()
+	showLog := systray.AddMenuItem("Open debug log", "Open support-client.log")
 	systray.AddSeparator()
 	quit := systray.AddMenuItem("Exit", "Exit Bhudi Support")
 
-	// Left-click on the tray icon also opens the ticket form (Windows).
+	// Left-click tray icon → open ticket (supported on modern getlantern/systray).
 	systray.SetOnClick(func(menu systray.IMenu) {
 		_ = menu
-		if err := c.open(""); err != nil {
-			messageBox(appName, "Could not open ticket window:\n"+err.Error()+"\n\nURL is saved in %ProgramData%\\Bhudi\\Agent\\last-support-url.txt")
-		}
+		logf("tray left-click")
+		c.handleOpen("", "left-click")
 	})
 
 	go func() {
@@ -275,20 +387,31 @@ func (c *client) ready() {
 			time.Sleep(15 * time.Second)
 		}
 	}()
+
 	go func() {
 		for {
 			select {
 			case <-open.ClickedCh:
-				if err := c.open(""); err != nil {
-					fmt.Println(appName+": open ticket UI:", err)
-					messageBox(appName, "Could not open ticket window:\n"+err.Error())
-				}
+				logf("menu: Open ticket")
+				c.handleOpen("", "menu-open")
 			case <-tickets.ClickedCh:
-				if err := c.open("#tickets"); err != nil {
-					fmt.Println(appName+": open tickets UI:", err)
-					messageBox(appName, "Could not open tickets window:\n"+err.Error())
+				logf("menu: My tickets")
+				c.handleOpen("#tickets", "menu-tickets")
+			case <-copyURL.ClickedCh:
+				logf("menu: Copy ticket URL")
+				target := c.baseURL + "/?session=" + url.QueryEscape(c.session)
+				writeLastURL(target)
+				if err := copyToClipboard(target); err != nil {
+					logf("clipboard failed: %v", err)
+					messageBox(appName, "Could not copy to clipboard.\n\nURL saved to:\n"+filepath.Join(dataDir(), "last-support-url.txt")+"\n\n"+target)
+				} else {
+					messageBox(appName, "Ticket URL copied to clipboard.\n\nPaste into your browser if the window did not open.")
 				}
+			case <-showLog.ClickedCh:
+				logf("menu: Open debug log")
+				_ = shellOpenURL(logPath())
 			case <-quit.ClickedCh:
+				logf("menu: Exit")
 				systray.Quit()
 				return
 			}
@@ -296,10 +419,40 @@ func (c *client) ready() {
 	}()
 }
 
+func (c *client) handleOpen(hash, source string) {
+	defer func() {
+		if r := recover(); r != nil {
+			logf("PANIC in handleOpen(%s): %v", source, r)
+			messageBox(appName, fmt.Sprintf("Internal error opening ticket UI:\n%v", r))
+		}
+	}()
+	if err := c.open(hash); err != nil {
+		logf("open FAILED source=%s err=%v", source, err)
+		messageBox(appName, "Could not open ticket window.\n\n"+err.Error()+"\n\n1) Tray menu → Copy ticket URL\n2) Or open last-support-url.txt\n3) See support-client.log")
+		return
+	}
+	logf("open OK source=%s", source)
+}
+
 func (c *client) open(hash string) error {
 	target := c.baseURL + "/?session=" + url.QueryEscape(c.session) + hash
-	_ = os.WriteFile(filepath.Join(dataDir(), "last-support-url.txt"), []byte(target+"\n"), 0600)
+	writeLastURL(target)
+	logf("open hash=%q url=%s", hash, target)
 	return shellOpenURL(target)
+}
+
+func copyToClipboard(text string) error {
+	if runtime.GOOS != "windows" {
+		return fmt.Errorf("clipboard only implemented on windows")
+	}
+	// PowerShell Set-Clipboard is reliable without extra deps.
+	cmd := exec.Command("powershell", "-NoProfile", "-Command", "Set-Clipboard -Value @'\n"+text+"\n'@")
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("%v: %s", err, string(out))
+	}
+	return nil
 }
 
 func (c *client) probeLoop() {
@@ -312,6 +465,8 @@ func (c *client) probeLoop() {
 			if err == nil {
 				_ = res.Body.Close()
 				ok = res.StatusCode < 500
+			} else {
+				logf("probe error: %v", err)
 			}
 		}
 		c.mu.Lock()
@@ -347,9 +502,11 @@ func (c *client) statusAPI(w http.ResponseWriter, r *http.Request) {
 func (c *client) page(w http.ResponseWriter, r *http.Request) {
 	sess := r.URL.Query().Get("session")
 	if sess != c.session && r.Header.Get("X-Bhudi-Session") != c.session {
+		logf("page unauthorized from %s", r.RemoteAddr)
 		http.Error(w, "unauthorized — reopen from the Bhudi tray icon", http.StatusUnauthorized)
 		return
 	}
+	logf("page served to %s", r.RemoteAddr)
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	fmt.Fprint(w, pageHTML)
@@ -359,6 +516,7 @@ func (c *client) ticketAPI(w http.ResponseWriter, r *http.Request) {
 	if !c.authorized(w, r) {
 		return
 	}
+	logf("ticketAPI %s", r.Method)
 	endpoint := c.server + "/api/v1/agent-support/tickets?agent_id=" + url.QueryEscape(c.identity.AgentID)
 	var req *http.Request
 	var err error
@@ -395,10 +553,12 @@ func (c *client) ticketAPI(w http.ResponseWriter, r *http.Request) {
 	req.Header.Set("X-Bhudi-Agent-Token", c.identity.AgentToken)
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
+		logf("ticketAPI upstream error: %v", err)
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}
 	defer res.Body.Close()
+	logf("ticketAPI upstream status=%d", res.StatusCode)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(res.StatusCode)
 	_, _ = io.Copy(w, res.Body)
