@@ -15,86 +15,161 @@ branch_labels = None
 depends_on = None
 
 
+def _has_table(bind, name: str) -> bool:
+    return sa.inspect(bind).has_table(name)
+
+
+def _columns(bind, table: str) -> set[str]:
+    return {column["name"] for column in sa.inspect(bind).get_columns(table)}
+
+
+def _has_fk(bind, table: str, columns: list[str], target: str) -> bool:
+    return any(
+        fk.get("constrained_columns") == columns and fk.get("referred_table") == target
+        for fk in sa.inspect(bind).get_foreign_keys(table)
+    )
+
+
+def _ensure_index(bind, name: str, table: str, columns: list[str]) -> None:
+    existing = {item["name"] for item in sa.inspect(bind).get_indexes(table)}
+    if name not in existing:
+        op.create_index(name, table, columns)
+
+
+def _ensure_column(bind, table: str, column: sa.Column) -> None:
+    if column.name not in _columns(bind, table):
+        op.add_column(table, column)
+
+
 def upgrade() -> None:
     bind = op.get_bind()
-    columns = {c["name"] for c in sa.inspect(bind).get_columns("scripts")}
-    additions = [
-        sa.Column("tenant_id", postgresql.UUID(as_uuid=True), nullable=True),
-        sa.Column("organization_id", postgresql.UUID(as_uuid=True), nullable=True),
-        sa.Column("site_id", postgresql.UUID(as_uuid=True), nullable=True),
-        sa.Column("created_by", postgresql.UUID(as_uuid=True), nullable=True),
-        sa.Column("is_active", sa.Boolean(), nullable=False, server_default=sa.text("true")),
-    ]
-    for column in additions:
-        if column.name not in columns:
-            op.add_column("scripts", column)
 
-    # Legacy task rows may contain fabricated tenant IDs from the old /automation/run
-    # route. Do not infer ownership from them; unowned legacy scripts stay hidden.
-    for name, local, target, ondelete in [
-        ("fk_scripts_tenant_id_tenants", "tenant_id", "tenants", "CASCADE"),
-        ("fk_scripts_organization_id_organizations", "organization_id", "organizations", "SET NULL"),
-        ("fk_scripts_site_id_sites", "site_id", "sites", "SET NULL"),
-        ("fk_scripts_created_by_users", "created_by", "users", "SET NULL"),
-    ]:
-        op.create_foreign_key(name, "scripts", target, [local], ["id"], ondelete=ondelete)
+    # These tables are part of the new feature, not part of the pre-RMM
+    # production baseline. Create them before adding tenant-scoped metadata.
+    if not _has_table(bind, "scripts"):
+        op.create_table(
+            "scripts",
+            sa.Column("id", sa.String(36), primary_key=True),
+            sa.Column("name", sa.Text(), nullable=False),
+            sa.Column("description", sa.Text(), nullable=True),
+            sa.Column("shell", sa.Text(), nullable=False),
+            sa.Column("content", sa.Text(), nullable=False),
+            sa.Column("tenant_id", postgresql.UUID(as_uuid=True), nullable=True),
+            sa.Column("organization_id", postgresql.UUID(as_uuid=True), nullable=True),
+            sa.Column("site_id", postgresql.UUID(as_uuid=True), nullable=True),
+            sa.Column("created_by", postgresql.UUID(as_uuid=True), nullable=True),
+            sa.Column("is_active", sa.Boolean(), nullable=False, server_default=sa.text("true")),
+            sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
+            sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
+            sa.ForeignKeyConstraint(["tenant_id"], ["tenants.id"], name="fk_scripts_tenant_id_tenants", ondelete="CASCADE"),
+            sa.ForeignKeyConstraint(["organization_id"], ["organizations.id"], name="fk_scripts_organization_id_organizations", ondelete="SET NULL"),
+            sa.ForeignKeyConstraint(["site_id"], ["sites.id"], name="fk_scripts_site_id_sites", ondelete="SET NULL"),
+            sa.ForeignKeyConstraint(["created_by"], ["users.id"], name="fk_scripts_created_by_users", ondelete="SET NULL"),
+        )
+    else:
+        for column in [
+            sa.Column("tenant_id", postgresql.UUID(as_uuid=True), nullable=True),
+            sa.Column("organization_id", postgresql.UUID(as_uuid=True), nullable=True),
+            sa.Column("site_id", postgresql.UUID(as_uuid=True), nullable=True),
+            sa.Column("created_by", postgresql.UUID(as_uuid=True), nullable=True),
+            sa.Column("is_active", sa.Boolean(), nullable=False, server_default=sa.text("true")),
+            sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
+            sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
+        ]:
+            _ensure_column(bind, "scripts", column)
+        for name, local, target, ondelete in [
+            ("fk_scripts_tenant_id_tenants", "tenant_id", "tenants", "CASCADE"),
+            ("fk_scripts_organization_id_organizations", "organization_id", "organizations", "SET NULL"),
+            ("fk_scripts_site_id_sites", "site_id", "sites", "SET NULL"),
+            ("fk_scripts_created_by_users", "created_by", "users", "SET NULL"),
+        ]:
+            if not _has_fk(bind, "scripts", [local], target):
+                op.create_foreign_key(name, "scripts", target, [local], ["id"], ondelete=ondelete)
 
-    op.create_index("ix_scripts_tenant_id", "scripts", ["tenant_id"])
-    op.create_index("ix_scripts_organization_id", "scripts", ["organization_id"])
-    op.create_index("ix_scripts_site_id", "scripts", ["site_id"])
+    _ensure_index(bind, "ix_scripts_tenant_id", "scripts", ["tenant_id"])
+    _ensure_index(bind, "ix_scripts_organization_id", "scripts", ["organization_id"])
+    _ensure_index(bind, "ix_scripts_site_id", "scripts", ["site_id"])
 
-    task_columns = {c["name"] for c in sa.inspect(bind).get_columns("script_tasks")}
-    task_additions = [
-        sa.Column("agent_command_id", postgresql.UUID(as_uuid=True), nullable=True),
-        sa.Column("requested_by", postgresql.UUID(as_uuid=True), nullable=True),
-        sa.Column("attempt_count", sa.Integer(), nullable=False, server_default="0"),
-        sa.Column("max_retries", sa.Integer(), nullable=False, server_default="0"),
-        sa.Column("next_retry_at", sa.DateTime(timezone=True), nullable=True),
-        sa.Column("idempotency_key", sa.String(128), nullable=True),
-    ]
-    for column in task_additions:
-        if column.name not in task_columns:
-            op.add_column("script_tasks", column)
-    op.create_foreign_key("fk_script_tasks_agent_command_id", "script_tasks", "agent_commands", ["agent_command_id"], ["id"], ondelete="SET NULL")
-    op.create_foreign_key("fk_script_tasks_requested_by", "script_tasks", "users", ["requested_by"], ["id"], ondelete="SET NULL")
-    op.create_index("ix_script_tasks_agent_command_id", "script_tasks", ["agent_command_id"])
-    op.create_index("ix_script_tasks_next_retry_at", "script_tasks", ["next_retry_at"])
+    if not _has_table(bind, "script_tasks"):
+        op.create_table(
+            "script_tasks",
+            sa.Column("id", sa.String(36), primary_key=True),
+            sa.Column("script_id", sa.String(36), nullable=False),
+            sa.Column("device_id", postgresql.UUID(as_uuid=True), nullable=False),
+            sa.Column("tenant_id", postgresql.UUID(as_uuid=True), nullable=False),
+            sa.Column("agent_command_id", postgresql.UUID(as_uuid=True), nullable=True),
+            sa.Column("requested_by", postgresql.UUID(as_uuid=True), nullable=True),
+            sa.Column("attempt_count", sa.Integer(), nullable=False, server_default="0"),
+            sa.Column("max_retries", sa.Integer(), nullable=False, server_default="0"),
+            sa.Column("next_retry_at", sa.DateTime(timezone=True), nullable=True),
+            sa.Column("idempotency_key", sa.String(128), nullable=True),
+            sa.Column("status", sa.Text(), nullable=False, server_default=sa.text("'pending'")),
+            sa.Column("started_at", sa.DateTime(timezone=True), nullable=True),
+            sa.Column("completed_at", sa.DateTime(timezone=True), nullable=True),
+            sa.Column("exit_code", sa.Integer(), nullable=True),
+            sa.Column("output", sa.Text(), nullable=True),
+            sa.Column("error_output", sa.Text(), nullable=True),
+            sa.Column("parameters", sa.JSON(), nullable=True),
+            sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
+            sa.ForeignKeyConstraint(["script_id"], ["scripts.id"], name="fk_script_tasks_script_id", ondelete="CASCADE"),
+            sa.ForeignKeyConstraint(["device_id"], ["devices.id"], name="fk_script_tasks_device_id", ondelete="CASCADE"),
+            sa.ForeignKeyConstraint(["tenant_id"], ["tenants.id"], name="fk_script_tasks_tenant_id", ondelete="CASCADE"),
+            sa.ForeignKeyConstraint(["agent_command_id"], ["agent_commands.id"], name="fk_script_tasks_agent_command_id", ondelete="SET NULL"),
+            sa.ForeignKeyConstraint(["requested_by"], ["users.id"], name="fk_script_tasks_requested_by", ondelete="SET NULL"),
+        )
+    else:
+        for column in [
+            sa.Column("agent_command_id", postgresql.UUID(as_uuid=True), nullable=True),
+            sa.Column("requested_by", postgresql.UUID(as_uuid=True), nullable=True),
+            sa.Column("attempt_count", sa.Integer(), nullable=False, server_default="0"),
+            sa.Column("max_retries", sa.Integer(), nullable=False, server_default="0"),
+            sa.Column("next_retry_at", sa.DateTime(timezone=True), nullable=True),
+            sa.Column("idempotency_key", sa.String(128), nullable=True),
+        ]:
+            _ensure_column(bind, "script_tasks", column)
+        for name, local, target, ondelete in [
+            ("fk_script_tasks_agent_command_id", "agent_command_id", "agent_commands", "SET NULL"),
+            ("fk_script_tasks_requested_by", "requested_by", "users", "SET NULL"),
+        ]:
+            if not _has_fk(bind, "script_tasks", [local], target):
+                op.create_foreign_key(name, "script_tasks", target, [local], ["id"], ondelete=ondelete)
 
-    op.create_table(
-        "script_schedules",
-        sa.Column("id", postgresql.UUID(as_uuid=True), primary_key=True),
-        sa.Column("tenant_id", postgresql.UUID(as_uuid=True), sa.ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False),
-        sa.Column("script_id", sa.String(36), sa.ForeignKey("scripts.id", ondelete="CASCADE"), nullable=False),
-        sa.Column("created_by", postgresql.UUID(as_uuid=True), sa.ForeignKey("users.id", ondelete="SET NULL"), nullable=True),
-        sa.Column("organization_id", postgresql.UUID(as_uuid=True), nullable=True),
-        sa.Column("site_id", postgresql.UUID(as_uuid=True), nullable=True),
-        sa.Column("target_device_ids", sa.JSON(), nullable=False),
-        sa.Column("run_at", sa.DateTime(timezone=True), nullable=False),
-        sa.Column("interval_seconds", sa.Integer(), nullable=True),
-        sa.Column("next_run_at", sa.DateTime(timezone=True), nullable=False),
-        sa.Column("last_run_at", sa.DateTime(timezone=True), nullable=True),
-        sa.Column("enabled", sa.Boolean(), nullable=False, server_default=sa.text("true")),
-        sa.Column("max_retries", sa.Integer(), nullable=False, server_default="0"),
-        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
-        sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
-        sa.CheckConstraint("interval_seconds IS NULL OR interval_seconds >= 60", name="ck_script_schedules_interval_minute"),
-    )
-    op.create_index("ix_script_schedules_due", "script_schedules", ["enabled", "next_run_at"])
-    op.create_index("ix_script_schedules_tenant_id", "script_schedules", ["tenant_id"])
+    _ensure_index(bind, "ix_script_tasks_agent_command_id", "script_tasks", ["agent_command_id"])
+    _ensure_index(bind, "ix_script_tasks_next_retry_at", "script_tasks", ["next_retry_at"])
+
+    if not _has_table(bind, "script_schedules"):
+        op.create_table(
+            "script_schedules",
+            sa.Column("id", postgresql.UUID(as_uuid=True), primary_key=True),
+            sa.Column("tenant_id", postgresql.UUID(as_uuid=True), nullable=False),
+            sa.Column("script_id", sa.String(36), nullable=False),
+            sa.Column("created_by", postgresql.UUID(as_uuid=True), nullable=True),
+            sa.Column("organization_id", postgresql.UUID(as_uuid=True), nullable=True),
+            sa.Column("site_id", postgresql.UUID(as_uuid=True), nullable=True),
+            sa.Column("target_device_ids", sa.JSON(), nullable=False),
+            sa.Column("run_at", sa.DateTime(timezone=True), nullable=False),
+            sa.Column("interval_seconds", sa.Integer(), nullable=True),
+            sa.Column("next_run_at", sa.DateTime(timezone=True), nullable=False),
+            sa.Column("last_run_at", sa.DateTime(timezone=True), nullable=True),
+            sa.Column("enabled", sa.Boolean(), nullable=False, server_default=sa.text("true")),
+            sa.Column("max_retries", sa.Integer(), nullable=False, server_default="0"),
+            sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
+            sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
+            sa.CheckConstraint("interval_seconds IS NULL OR interval_seconds >= 60", name="ck_script_schedules_interval_minute"),
+            sa.ForeignKeyConstraint(["tenant_id"], ["tenants.id"], name="fk_script_schedules_tenant_id", ondelete="CASCADE"),
+            sa.ForeignKeyConstraint(["script_id"], ["scripts.id"], name="fk_script_schedules_script_id", ondelete="CASCADE"),
+            sa.ForeignKeyConstraint(["created_by"], ["users.id"], name="fk_script_schedules_created_by", ondelete="SET NULL"),
+        )
+    _ensure_index(bind, "ix_script_schedules_due", "script_schedules", ["enabled", "next_run_at"])
+    _ensure_index(bind, "ix_script_schedules_tenant_id", "script_schedules", ["tenant_id"])
 
 
 def downgrade() -> None:
     op.drop_table("script_schedules")
-    op.drop_constraint("fk_script_tasks_requested_by", "script_tasks", type_="foreignkey")
-    op.drop_constraint("fk_script_tasks_agent_command_id", "script_tasks", type_="foreignkey")
     op.drop_index("ix_script_tasks_next_retry_at", table_name="script_tasks")
     op.drop_index("ix_script_tasks_agent_command_id", table_name="script_tasks")
-    for name in ("idempotency_key", "next_retry_at", "max_retries", "attempt_count", "requested_by", "agent_command_id"):
-        op.drop_column("script_tasks", name)
+    op.drop_table("script_tasks")
     op.drop_index("ix_scripts_site_id", table_name="scripts")
     op.drop_index("ix_scripts_organization_id", table_name="scripts")
     op.drop_index("ix_scripts_tenant_id", table_name="scripts")
-    for name in ("fk_scripts_created_by_users", "fk_scripts_site_id_sites", "fk_scripts_organization_id_organizations", "fk_scripts_tenant_id_tenants"):
-        op.drop_constraint(name, "scripts", type_="foreignkey")
-    for name in ("is_active", "created_by", "site_id", "organization_id", "tenant_id"):
-        op.drop_column("scripts", name)
+    op.drop_table("scripts")
