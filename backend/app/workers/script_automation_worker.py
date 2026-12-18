@@ -1,0 +1,178 @@
+from __future__ import annotations
+
+import logging
+import threading
+import time
+from datetime import datetime, timedelta, timezone
+
+from sqlalchemy import select
+
+from app.database.session import SessionLocal
+from app.models.agent import Agent
+from app.models.agent_command import AgentCommand
+from app.models.device import Device
+from app.models.script import Script
+from app.models.script_schedule import ScriptSchedule
+from app.models.script_task import ScriptTask
+from app.services.agent_dispatcher import AgentDispatcher
+
+logger = logging.getLogger(__name__)
+
+
+class ScriptAutomationWorker:
+    """DB-backed scheduler and retry worker; safe to run on multiple API replicas."""
+
+    interval_seconds = 5
+
+    def __init__(self) -> None:
+        self.running = False
+        self.thread: threading.Thread | None = None
+
+    def start(self) -> None:
+        if self.running:
+            return
+        self.running = True
+        self.thread = threading.Thread(target=self.run, daemon=True, name="BhudiScriptAutomation")
+        self.thread.start()
+        logger.info("Script automation scheduler started")
+
+    def stop(self) -> None:
+        self.running = False
+        if self.thread and self.thread.is_alive():
+            self.thread.join(timeout=5)
+
+    def run(self) -> None:
+        while self.running:
+            try:
+                self.process_due()
+            except Exception:
+                logger.exception("Script automation scheduler cycle failed")
+            time.sleep(self.interval_seconds)
+
+    @staticmethod
+    def _queue(db, script: Script, device: Device, *, requested_by, max_retries: int) -> ScriptTask:
+        agent = db.scalar(select(Agent).where(
+            Agent.device_id == device.id, Agent.tenant_id == device.tenant_id
+        ))
+        if agent is None:
+            raise ValueError("Device has no canonical Agent")
+        AgentDispatcher(db)._require_canonical_agent(agent.id)
+        command = AgentCommand(
+            agent_id=agent.id,
+            issued_by=requested_by,
+            command_type="remote_script",
+            payload={
+                "script": script.content, "interpreter": script.shell,
+                "timeout_seconds": 300, "script_name": script.name,
+            },
+            priority=90,
+            timeout_seconds=300,
+            max_retries=0,
+        )
+        db.add(command)
+        db.flush()
+        task = ScriptTask(
+            script_id=script.id, device_id=str(device.id), tenant_id=str(device.tenant_id),
+            status="queued", parameters={"script_name": script.name, "interpreter": script.shell},
+            agent_command_id=command.id, requested_by=requested_by,
+            attempt_count=1, max_retries=max_retries,
+        )
+        db.add(task)
+        return task
+
+    def process_due(self) -> None:
+        db = SessionLocal()
+        now = datetime.now(timezone.utc)
+        try:
+            # SKIP LOCKED prevents two API replicas from dispatching the same schedule.
+            due = db.scalars(
+                select(ScriptSchedule)
+                .where(ScriptSchedule.enabled.is_(True), ScriptSchedule.next_run_at <= now)
+                .order_by(ScriptSchedule.next_run_at.asc())
+                .limit(25)
+                .with_for_update(skip_locked=True)
+            ).all()
+            for schedule in due:
+                script = db.scalar(select(Script).where(
+                    Script.id == schedule.script_id,
+                    Script.tenant_id == schedule.tenant_id,
+                    Script.is_active.is_(True),
+                ))
+                if script is None:
+                    schedule.enabled = False
+                    continue
+                for raw_id in schedule.target_device_ids or []:
+                    try:
+                        device = db.scalar(select(Device).where(
+                            Device.id == raw_id, Device.tenant_id == schedule.tenant_id
+                        ))
+                        if device is None:
+                            logger.warning("Scheduled script target missing schedule=%s device=%s", schedule.id, raw_id)
+                            continue
+                        self._queue(db, script, device, requested_by=schedule.created_by,
+                                    max_retries=schedule.max_retries)
+                    except Exception:
+                        logger.exception("Could not dispatch scheduled script schedule=%s device=%s", schedule.id, raw_id)
+                schedule.last_run_at = now
+                if schedule.interval_seconds:
+                    schedule.next_run_at = now + timedelta(seconds=schedule.interval_seconds)
+                else:
+                    schedule.enabled = False
+
+            # Retry failed tasks with bounded exponential backoff.
+            retry_tasks = db.scalars(
+                select(ScriptTask)
+                .where(
+                    ScriptTask.status == "retry_wait",
+                    ScriptTask.next_retry_at.is_not(None),
+                    ScriptTask.next_retry_at <= now,
+                )
+                .order_by(ScriptTask.next_retry_at.asc())
+                .limit(50)
+                .with_for_update(skip_locked=True)
+            ).all()
+            for task in retry_tasks:
+                script = db.get(Script, task.script_id)
+                device = db.scalar(select(Device).where(
+                    Device.id == task.device_id, Device.tenant_id == task.tenant_id
+                ))
+                if script is None or not script.is_active or device is None:
+                    task.status = "failed"
+                    task.error_output = (task.error_output or "") + "\nRetry cancelled: script or target unavailable."
+                    task.next_retry_at = None
+                    continue
+                try:
+                    agent = db.scalar(select(Agent).where(
+                        Agent.device_id == device.id, Agent.tenant_id == device.tenant_id
+                    ))
+                    if agent is None:
+                        raise ValueError("Device has no canonical Agent")
+                    AgentDispatcher(db)._require_canonical_agent(agent.id)
+                    command = AgentCommand(
+                        agent_id=agent.id, issued_by=task.requested_by,
+                        command_type="remote_script",
+                        payload={
+                            "script": script.content, "interpreter": script.shell,
+                            "timeout_seconds": 300, "script_name": script.name,
+                        },
+                        priority=90, timeout_seconds=300, max_retries=0,
+                    )
+                    db.add(command)
+                    db.flush()
+                    task.agent_command_id = command.id
+                    task.attempt_count += 1
+                    task.status = "queued"
+                    task.next_retry_at = None
+                except Exception as exc:
+                    task.status = "failed"
+                    task.error_output = (task.error_output or "") + f"\nRetry dispatch failed: {exc}"
+                    task.next_retry_at = None
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+
+script_automation_worker = ScriptAutomationWorker()
