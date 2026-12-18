@@ -134,13 +134,29 @@ class ScriptAutomationWorker:
                 .with_for_update(skip_locked=True)
             ).all()
             for task in retry_tasks:
-                script = db.get(Script, task.script_id)
+                script = db.get(Script, str(task.script_id))
+                try:
+                    retry_device_id = uuid.UUID(str(task.device_id))
+                    retry_tenant_id = uuid.UUID(str(task.tenant_id))
+                except (TypeError, ValueError, AttributeError):
+                    retry_device_id = None
+                    retry_tenant_id = None
                 device = db.scalar(select(Device).where(
-                    Device.id == task.device_id, Device.tenant_id == task.tenant_id
-                ))
-                if script is None or not script.is_active or device is None:
+                    Device.id == retry_device_id, Device.tenant_id == retry_tenant_id
+                )) if retry_device_id and retry_tenant_id else None
+                if script is None:
                     task.status = "failed"
-                    task.error_output = (task.error_output or "") + "\nRetry cancelled: script or target unavailable."
+                    task.error_output = (task.error_output or "") + "\nRetry cancelled: saved script no longer exists."
+                    task.next_retry_at = None
+                    continue
+                if not script.is_active:
+                    task.status = "failed"
+                    task.error_output = (task.error_output or "") + "\nRetry cancelled: saved script is inactive."
+                    task.next_retry_at = None
+                    continue
+                if device is None:
+                    task.status = "failed"
+                    task.error_output = (task.error_output or "") + "\nRetry cancelled: canonical target Device is unavailable in this tenant."
                     task.next_retry_at = None
                     continue
                 try:
